@@ -1,0 +1,122 @@
+name: S3 OIDC security validation
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  plan-create:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: test-plan
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      plan_version: ${{ steps.probe.outputs.plan_version }}
+    steps:
+      - name: Reject reruns before AWS access
+        run: 'test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Reruns are forbidden; dispatch a new run." >&2; exit 1; }'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check role ARN
+        env:
+          ROLE_ARN: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+        run: test "$ROLE_ARN" = 'arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-plan'
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+          role-session-name: cloud5-s3-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: eu-west-1
+          allowed-account-ids: '326553917564'
+      - id: probe
+        run: python3 scripts/gha/s3_security_probe.py plan-create
+
+  test-apply:
+    needs: plan-create
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: test
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      diag_version: ${{ steps.probe.outputs.diag_version }}
+    steps:
+      - name: Reject reruns before AWS access
+        run: 'test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Reruns are forbidden; dispatch a new run." >&2; exit 1; }'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check role ARN
+        env:
+          ROLE_ARN: ${{ vars.AWS_TERRAFORM_TEST_APPLY_ROLE_ARN }}
+        run: test "$ROLE_ARN" = 'arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-apply'
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_APPLY_ROLE_ARN }}
+          role-session-name: cloud5-s3-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: eu-west-1
+          allowed-account-ids: '326553917564'
+      - id: probe
+        env:
+          PLAN_VERSION: ${{ needs.plan-create.outputs.plan_version }}
+        run: python3 scripts/gha/s3_security_probe.py test-apply
+
+  dev-apply:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Reject reruns before AWS access
+        run: 'test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Reruns are forbidden; dispatch a new run." >&2; exit 1; }'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check role ARN
+        env:
+          ROLE_ARN: ${{ vars.AWS_TERRAFORM_DEV_APPLY_ROLE_ARN }}
+        run: test "$ROLE_ARN" = 'arn:aws:iam::326553917564:role/cloud5-infra-dev-github-terraform-apply'
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_DEV_APPLY_ROLE_ARN }}
+          role-session-name: cloud5-s3-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: eu-west-1
+          allowed-account-ids: '326553917564'
+      - run: python3 scripts/gha/s3_security_probe.py dev-apply
+
+  plan-check:
+    needs: test-apply
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: test-plan
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Reject reruns before AWS access
+        run: 'test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Reruns are forbidden; dispatch a new run." >&2; exit 1; }'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check role ARN
+        env:
+          ROLE_ARN: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+        run: test "$ROLE_ARN" = 'arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-plan'
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+          role-session-name: cloud5-s3-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: eu-west-1
+          allowed-account-ids: '326553917564'
+      - env:
+          DIAG_VERSION: ${{ needs.test-apply.outputs.diag_version }}
+        run: python3 scripts/gha/s3_security_probe.py plan-check

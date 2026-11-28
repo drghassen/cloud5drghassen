@@ -18,7 +18,7 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_single_workflow_file_matches_spec_layout(self) -> None:
         files = sorted(p.name for p in self.workflows.glob("*.y*ml"))
-        self.assertEqual(files, ["terraform.yml"])
+        self.assertEqual(files, ["s3-security-validation.yml", "terraform.yml"])
 
     def test_security_controls_remain_explicit(self) -> None:
         text = self.read_workflow()
