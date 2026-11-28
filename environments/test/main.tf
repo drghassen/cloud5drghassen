@@ -106,3 +106,27 @@ module "storage" {
   name_prefix = var.resource_name_prefix
   common_tags = local.common_tags
 }
+
+module "notifications" {
+  source = "../../modules/notifications"
+
+  name_prefix    = var.resource_name_prefix
+  aws_region     = var.aws_region
+  aws_account_id = "326553917564"
+  kms_key_arn    = "arn:aws:kms:eu-west-1:326553917564:key/8f053e2f-9f84-4d50-8bf9-59d9cd147a83"
+  common_tags    = local.common_tags
+}
+
+module "monitoring" {
+  source = "../../modules/monitoring"
+
+  name_prefix            = var.resource_name_prefix
+  aws_region             = var.aws_region
+  common_tags            = local.common_tags
+  alb_arn                = module.load_balancer.alb_arn
+  target_group_arn       = module.load_balancer.target_group_arn
+  autoscaling_group_name = module.compute.autoscaling_group_name
+  db_instance_identifier = module.database.db_instance_identifier
+  minimum_healthy_hosts  = var.min_size
+  alarm_actions          = [module.notifications.topic_arn]
+}

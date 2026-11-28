@@ -57,3 +57,18 @@ output "nat_gateway_ids" {
   description = "NAT Gateway IDs used for controlled private subnet egress."
   value       = module.network.nat_gateway_ids
 }
+
+output "monitoring_dashboard_name" {
+  description = "CloudWatch operations dashboard name."
+  value       = module.monitoring.dashboard_name
+}
+
+output "monitoring_alarm_arns" {
+  description = "CloudWatch operational alarm ARNs."
+  value       = module.monitoring.alarm_arns
+}
+
+output "alerts_topic_arn" {
+  description = "SNS alerts topic ARN."
+  value       = module.notifications.topic_arn
+}

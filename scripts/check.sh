@@ -19,7 +19,8 @@ done
 echo "=== Terraform module tests ==="
 terraform -chdir=bootstrap test
 terraform -chdir=bootstrap/kms-test-alerts test
-for m in modules/network modules/security modules/load-balancer modules/compute modules/database modules/storage modules/github-terraform-plan modules/github-terraform-apply modules/github-terraform-extensions; do
+terraform -chdir=environments/test test -filter=observability.tftest.hcl
+for m in modules/network modules/security modules/load-balancer modules/compute modules/database modules/storage modules/github-terraform-plan modules/github-terraform-apply modules/github-terraform-extensions modules/notifications modules/monitoring; do
   terraform -chdir="$m" init -backend=false -input=false
   terraform -chdir="$m" test
 done

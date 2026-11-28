@@ -17,6 +17,15 @@ class WorkflowContractTest(unittest.TestCase):
     def read_workflow(self) -> str:
         return self.terraform_yml.read_text(encoding="utf-8")
 
+    def test_test_observability_mock_checks_are_wired(self) -> None:
+        job = self.read_workflow().split("  terraform-module-tests:", 1)[1].split("\n  plan-dev:", 1)[0]
+        self.assertIn("terraform -chdir=environments/test init -backend=false -input=false -lockfile=readonly", job)
+        self.assertIn("terraform -chdir=environments/test test -filter=observability.tftest.hcl", job)
+        self.assertIn("terraform -chdir=environments/test test -filter=observability.tftest.hcl", (self.root / "scripts/check.sh").read_text(encoding="utf-8"))
+        powershell = (self.root / "scripts/check.ps1").read_text(encoding="utf-8")
+        self.assertRegex(powershell, r"terraform -chdir=environments/test test '-filter=observability\.tftest\.hcl'\s+if \(\$LASTEXITCODE -ne 0\)")
+        self.assertIn('set -euo pipefail', (self.root / "scripts/check.sh").read_text(encoding="utf-8"))
+
     def test_actions_are_sha_pinned_and_oidc_account_is_restricted(self) -> None:
         for path in self.workflows.glob("*.yml"):
             text = path.read_text(encoding="utf-8")
