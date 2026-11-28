@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import unittest
+import re
 from pathlib import Path
 
 
@@ -15,6 +16,24 @@ class WorkflowContractTest(unittest.TestCase):
 
     def read_workflow(self) -> str:
         return self.terraform_yml.read_text(encoding="utf-8")
+
+    def test_actions_are_sha_pinned_and_oidc_account_is_restricted(self) -> None:
+        for path in self.workflows.glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for reference in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)", text):
+                self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$", f"{path}: {reference}")
+            blocks = re.findall(r"uses: aws-actions/configure-aws-credentials@[^\n]+\n\s+with:\n((?:[ \t]+[^\n]+\n)+)", text)
+            self.assertEqual(len(blocks), text.count("uses: aws-actions/configure-aws-credentials@"))
+            for block in blocks:
+                self.assertIn("allowed-account-ids: '326553917564'", block)
+
+    def test_terraform_oidc_identity_is_checked_immediately(self) -> None:
+        text = self.read_workflow()
+        for env in ("dev", "test", "prod"):
+            for kind in ("plan", "apply"):
+                marker = f"role-session-name: terraform-{env}-{kind}"
+                after = text.split(marker, 1)[1]
+                self.assertRegex(after, rf"^\n\s+allowed-account-ids: '326553917564'\n\s*\n\s+- name: Verify AWS identity \({env} {kind}\)\n\s+run: python3 scripts/gha/verify_aws_identity.py {env} {kind}\n")
 
     def test_single_workflow_file_matches_spec_layout(self) -> None:
         files = sorted(p.name for p in self.workflows.glob("*.y*ml"))
