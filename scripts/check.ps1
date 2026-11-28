@@ -13,6 +13,7 @@ if ($LASTEXITCODE -ne 0) { throw "terraform fmt check failed" }
 Write-Host "=== Terraform root validation ===" -ForegroundColor Cyan
 $rootDirs = @(
     "bootstrap",
+    "bootstrap\kms-test-alerts",
     "bootstrap\github-terraform-dev-plan",
     "bootstrap\github-terraform-dev-apply",
     "bootstrap\github-terraform-test-prod-plan",
@@ -33,6 +34,8 @@ foreach ($rootDir in $rootDirs) {
 Write-Host "=== Terraform module tests ===" -ForegroundColor Cyan
 & terraform -chdir=bootstrap test
 if ($LASTEXITCODE -ne 0) { throw "bootstrap tests failed" }
+& terraform -chdir=bootstrap/kms-test-alerts test
+if ($LASTEXITCODE -ne 0) { throw "TEST alerts KMS bootstrap tests failed" }
 $moduleDirs = @(
     "modules\network",
     "modules\security",
