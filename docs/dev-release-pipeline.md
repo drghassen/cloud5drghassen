@@ -51,13 +51,56 @@ AWS may change independently after planning. A rerun has a distinct attempt;
 review its newly produced plan and metadata again. A stale or missing plan
 requires a fresh plan and review, not reuse of an earlier approval.
 
-## TEST and PROD
+## TEST plan-only and approved apply
 
-Their handoff flags are independent. The current workflow deliberately fails
-their Apply jobs at the private diagnostics guard before AWS credentials are
-configured. The existing environment approval, manual approved SHA/commit,
-ownership and destruction gates remain in place; removing the guard or enabling
-an environment requires separately reviewed work.
+The TEST flag is independent and remains an operator-controlled prerequisite.
+When enabled, `workflow_dispatch` with `environment=test` and `apply=false`
+stores the versioned encrypted plan and publishes only metadata and action
+counts. TEST refuses reruns before AWS authentication; dispatch a new run.
+The TEST GitHub Environment must retain its required human reviewers.
+
+For a first plan-only review, use read-only operator credentials, not the TEST
+APPLY role. The run's summary supplies the exact values below; keep all plan
+and rendered JSON files private and outside Git:
+
+```powershell
+gh workflow run terraform.yml --ref main -f environment=test -f apply=false
+gh run list --workflow terraform.yml --limit 5
+gh run view <RUN_ID>
+$review = Join-Path $env:USERPROFILE 'cloud5-private-test-plan-review'
+New-Item -ItemType Directory -Force -Path $review | Out-Null
+$runId = '<RUN_ID>'
+$version = '<VERSION_ID_FROM_SUMMARY>'
+$sha = '<SHA256_FROM_SUMMARY>'
+$commit = '<COMMIT_SHA_FROM_SUMMARY>'
+$key = "cloud5/ci-plans/v1/test/$runId/1/tfplan"
+aws sts get-caller-identity
+aws s3api get-object --bucket cloud5-terraform-drghassen-state-326553917564 --key $key --version-id $version --expected-bucket-owner 326553917564 "$review/test.tfplan"
+if ((Get-FileHash "$review/test.tfplan" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'Plan hash mismatch' }
+git rev-parse HEAD
+if ((git rev-parse HEAD).Trim() -ne $commit) { throw 'Review the exact commit first' }
+terraform -chdir=environments/test init -input=false -lockfile=readonly -backend-config='bucket=cloud5-terraform-drghassen-state-326553917564' -backend-config='region=eu-west-1'
+terraform -chdir=environments/test show -no-color "$review/test.tfplan"
+$env:GITHUB_SHA = $commit
+python scripts/gha/check_plan_ownership.py --environment test --plan "$review/test.tfplan"
+```
+
+Review all changes, ownership and tags, the six expected observability
+resources, exact TEST KMS key and SNS policy, known alarm destinations, and
+unexpected deletions. The gate fails closed for unknown security values; do not
+relax it to make a plan pass. Any destruction or replacement requires the exact
+environment, commit, plan digest and address approval described above.
+
+A later `apply=true` dispatch creates a **new** plan. Review the new run's
+exact commit, run ID, attempt, version and digest with the same private process
+before approving its TEST environment. A plan-only run cannot be reused for a
+different execution. TEST preflight, gate and apply diagnostics are written
+privately under `cloud5/ci-diagnostics/v1/test/<run>/1/`. If Apply or its
+diagnostic upload fails, reconcile real resources and state manually; do not
+retry the potentially partial Apply automatically.
+
+PROD remains blocked at its existing private diagnostics guard and retains its
+manual approved commit and digest checks.
 
 ## Failure and rollback
 

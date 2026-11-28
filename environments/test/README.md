@@ -20,6 +20,8 @@ the SNS and monitoring module resource configurations. They do not prove that
 the real plan has known alarm actions, that the ownership gate accepts the
 actual plan, or that AWS IAM and KMS policies permit the operations. Review a
 real saved plan and validate those conditions separately before any approval.
+For plan-only review, private handoff and the separate human approval of a new
+Apply run, see [TEST release procedure](../../docs/dev-release-pipeline.md#test-plan-only-and-approved-apply).
 
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
