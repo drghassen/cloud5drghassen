@@ -74,3 +74,23 @@ run "reject_foreign_kms_key" {
     aws_sns_topic.alerts
   ]
 }
+
+run "validate_test_topic" {
+  command = plan
+
+  variables {
+    name_prefix = "cloud5-infra-test"
+    kms_key_arn = "arn:aws:kms:eu-west-1:326553917564:key/8f053e2f-9f84-4d50-8bf9-59d9cd147a83"
+    common_tags = { Owner = "drghassen", Project = "terraform-cloud-project", Environment = "test", ManagedBy = "Terraform" }
+  }
+
+  assert {
+    condition = (
+      aws_sns_topic.alerts.name == "cloud5-infra-test-alerts" &&
+      aws_sns_topic.alerts.fifo_topic == false &&
+      aws_sns_topic.alerts.kms_master_key_id == "arn:aws:kms:eu-west-1:326553917564:key/8f053e2f-9f84-4d50-8bf9-59d9cd147a83" &&
+      output.topic_arn == "arn:aws:sns:eu-west-1:326553917564:cloud5-infra-test-alerts"
+    )
+    error_message = "TEST topic must be standard and use the exact approved KMS key."
+  }
+}

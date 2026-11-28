@@ -36,6 +36,8 @@ Write-Host "=== Terraform module tests ===" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "bootstrap tests failed" }
 & terraform -chdir=bootstrap/kms-test-alerts test
 if ($LASTEXITCODE -ne 0) { throw "TEST alerts KMS bootstrap tests failed" }
+& terraform -chdir=environments/test test '-filter=observability.tftest.hcl'
+if ($LASTEXITCODE -ne 0) { throw "TEST observability tests failed" }
 $moduleDirs = @(
     "modules\network",
     "modules\security",
@@ -45,7 +47,9 @@ $moduleDirs = @(
     "modules\storage",
     "modules\github-terraform-plan",
     "modules\github-terraform-apply",
-    "modules\github-terraform-extensions"
+    "modules\github-terraform-extensions",
+    "modules\notifications",
+    "modules\monitoring"
 )
 
 foreach ($moduleDir in $moduleDirs) {

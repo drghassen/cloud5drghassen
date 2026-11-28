@@ -103,8 +103,26 @@ SNS_ALARM_NAMES = (
     "rds-storage-low",
 )
 
+OBSERVABILITY = {
+    "dev": {
+        "topic_name": SNS_NAME,
+        "topic_arn": SNS_ARN,
+        "kms_arn": SNS_KMS_ARN,
+        "dashboard": "cloud5-infra-dev-operations",
+        "alarms": {name: f"cloud5-infra-dev-{name}" for name in SNS_ALARM_NAMES},
+    },
+    "test": {
+        "topic_name": "cloud5-infra-test-alerts",
+        "topic_arn": "arn:aws:sns:eu-west-1:326553917564:cloud5-infra-test-alerts",
+        "kms_arn": "arn:aws:kms:eu-west-1:326553917564:key/8f053e2f-9f84-4d50-8bf9-59d9cd147a83",
+        "dashboard": "cloud5-infra-test-operations",
+        "alarms": {name: f"cloud5-infra-test-{name}" for name in SNS_ALARM_NAMES},
+    },
+}
 
-def expected_sns_policy():
+
+def expected_sns_policy(environment="dev"):
+    config = OBSERVABILITY[environment]
     return {
         "Version": "2012-10-17",
         "Statement": [
@@ -121,7 +139,7 @@ def expected_sns_policy():
                     "sns:Subscribe",
                     "sns:ListSubscriptionsByTopic",
                 ],
-                "Resource": SNS_ARN,
+                "Resource": config["topic_arn"],
             },
             {
                 "Sid": "AllowProjectCloudWatchAlarms",
@@ -130,15 +148,15 @@ def expected_sns_policy():
                     "Service": "cloudwatch.amazonaws.com",
                 },
                 "Action": "sns:Publish",
-                "Resource": SNS_ARN,
+                "Resource": config["topic_arn"],
                 "Condition": {
                     "StringEquals": {
                         "aws:SourceAccount": SNS_ACCOUNT,
                     },
                     "ArnEquals": {
                         "aws:SourceArn": [
-                            f"arn:aws:cloudwatch:{SNS_REGION}:{SNS_ACCOUNT}:alarm:cloud5-infra-dev-{name}"
-                            for name in SNS_ALARM_NAMES
+                            f"arn:aws:cloudwatch:{SNS_REGION}:{SNS_ACCOUNT}:alarm:{name}"
+                            for name in config["alarms"].values()
                         ],
                     },
                 },
@@ -162,14 +180,15 @@ def canonical_policy(value):
 
 
 def verify_sns_topic(address, change, actions, environment):
-    if environment != "dev" or address != SNS_ADDRESS:
+    if environment not in OBSERVABILITY or address != SNS_ADDRESS:
         raise ValueError(f"{address}: invalid SNS scope")
+    config = OBSERVABILITY[environment]
 
     if "delete" in actions or "create" not in actions:
         before = change.get("before")
-        if not isinstance(before, dict) or before.get("name") != SNS_NAME:
+        if not isinstance(before, dict) or before.get("name") != config["topic_name"]:
             raise ValueError(f"{address}: prior SNS name not verified")
-        if before.get("arn") != SNS_ARN:
+        if before.get("arn") != config["topic_arn"]:
             raise ValueError(f"{address}: prior SNS ARN not verified")
 
     if "create" not in actions and "update" not in actions:
@@ -185,13 +204,13 @@ def verify_sns_topic(address, change, actions, environment):
         if unknown(metadata.get(field)):
             raise ValueError(f"{address}: SNS security field unknown")
 
-    if after.get("name") != SNS_NAME:
+    if after.get("name") != config["topic_name"]:
         raise ValueError(f"{address}: unexpected SNS topic name")
 
     if after.get("fifo_topic") is not False:
         raise ValueError(f"{address}: SNS topic must be standard")
 
-    if after.get("kms_master_key_id") != SNS_KMS_ARN:
+    if after.get("kms_master_key_id") != config["kms_arn"]:
         raise ValueError(f"{address}: unapproved KMS key")
 
     try:
@@ -199,11 +218,11 @@ def verify_sns_topic(address, change, actions, environment):
     except (ValueError, TypeError):
         raise ValueError(f"{address}: invalid SNS topic policy") from None
 
-    if canonical_policy(policy) != canonical_policy(expected_sns_policy()):
+    if canonical_policy(policy) != canonical_policy(expected_sns_policy(environment)):
         raise ValueError(f"{address}: SNS topic policy not approved")
 
 
-def verify_alarm_actions(address, change):
+def verify_alarm_actions(address, change, environment):
     after = change.get("after")
     metadata = change.get("after_unknown")
 
@@ -224,7 +243,7 @@ def verify_alarm_actions(address, change):
     if not isinstance(enabled, bool):
         raise ValueError(f"{address}: actions_enabled not verified")
 
-    expected = [SNS_ARN] if enabled else []
+    expected = [OBSERVABILITY[environment]["topic_arn"]] if enabled else []
 
     for field in ("alarm_actions", "ok_actions"):
         if field not in after:
@@ -284,16 +303,15 @@ def validate_plan(plan, environment, commit, digest, approval=None):
                 if not isinstance(child, dict) or not isinstance(parent, dict) or not child.get("autoscaling_group_name") or child["autoscaling_group_name"] != parent.get("name") or parent_tags is None or any(parent_tags.get(k) != v for k, v in required.items()):
                     raise ValueError(f"{address}: parent group or tags not verified")
             continue
-        # Monitoring resources are restricted to the DEV environment
-        # until TEST and PROD monitoring are explicitly integrated.
+        # Only explicitly configured environments can manage monitoring.
         if base == "module.monitoring.aws_cloudwatch_dashboard.operations":
-            if environment != "dev" or resource_type != "aws_cloudwatch_dashboard":
+            if environment not in OBSERVABILITY or resource_type != "aws_cloudwatch_dashboard":
                 raise ValueError(f"{address}: invalid dashboard scope")
             if address != base:
                 raise ValueError(f"{address}: unexpected dashboard address")
             if "delete" in actions and not approved(approval, environment, commit, digest, address):
                 raise ValueError(f"{address}: dashboard deletion not approved")
-            expected_name = "cloud5-infra-dev-operations"
+            expected_name = OBSERVABILITY[environment]["dashboard"]
             sides = []
             if "delete" in actions or "create" not in actions:
                 sides.append("before")
@@ -310,17 +328,11 @@ def validate_plan(plan, environment, commit, digest, approval=None):
             continue
 
         if base == "module.monitoring.aws_cloudwatch_metric_alarm.this":
-            if environment != "dev" or resource_type != "aws_cloudwatch_metric_alarm":
+            if environment not in OBSERVABILITY or resource_type != "aws_cloudwatch_metric_alarm":
                 raise ValueError(f"{address}: invalid alarm scope")
-            allowed_keys = {
-                "healthy-hosts-low",
-                "alb-5xx-high",
-                "ec2-cpu-high",
-                "rds-storage-low",
-            }
             expected_names = {
-                f'{base}["{key}"]': f"cloud5-infra-dev-{key}"
-                for key in allowed_keys
+                f'{base}["{key}"]': name
+                for key, name in OBSERVABILITY[environment]["alarms"].items()
             }
             expected_name = expected_names.get(address)
             if expected_name is None:
@@ -346,7 +358,7 @@ def validate_plan(plan, environment, commit, digest, approval=None):
 
         if base == "module.monitoring.aws_cloudwatch_metric_alarm.this":
             if "create" in actions or "update" in actions:
-                verify_alarm_actions(address, change)
+                verify_alarm_actions(address, change, environment)
 
         if ALLOWED.get(base) != resource_type:
             raise ValueError(f"{address}: outside the verified taggable scope")

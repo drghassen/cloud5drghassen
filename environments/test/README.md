@@ -15,6 +15,12 @@ Terraform plan, and do not apply without explicit approval. Destroy TEST only
 after a reviewed plan and explicit approval. See the root
 [README](../../README.md) and [state layout](../../docs/backend-state-layout.md).
 
+The mocked observability checks verify TEST module outputs and separately test
+the SNS and monitoring module resource configurations. They do not prove that
+the real plan has known alarm actions, that the ownership gate accepts the
+actual plan, or that AWS IAM and KMS policies permit the operations. Review a
+real saved plan and validate those conditions separately before any approval.
+
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
 
