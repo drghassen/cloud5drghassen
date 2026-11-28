@@ -151,6 +151,7 @@ jobs:
           for root in \
             bootstrap \
             bootstrap/kms-dev-alerts \
+            bootstrap/kms-test-alerts \
             bootstrap/github-terraform-dev-plan \
             bootstrap/github-terraform-dev-apply \
             bootstrap/github-terraform-test-prod-plan \
@@ -170,6 +171,9 @@ jobs:
 
       - name: Test S3 bootstrap with mocks
         run: terraform -chdir=bootstrap test
+
+      - name: Test TEST alerts KMS bootstrap with mocks
+        run: terraform -chdir=bootstrap/kms-test-alerts test
 
       - name: Run workflow contract tests
         run: python3 -m unittest discover -s scripts/gha -p "test_*.py" -v
