@@ -73,6 +73,8 @@ printf fixture > "${11}"
         for name in ("test", "prod"):
             (self.cwd / "environments" / name).mkdir()
             values = {"TARGET_ENV": name, "PLAN_KEY": f"cloud5/ci-plans/v1/{name}/123/1/tfplan"}
+            if name == "test":
+                values["PLAN_ENVIRONMENT"] = "test"
             with self.subTest(environment=name):
                 result = self.run_check(values)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -116,8 +118,8 @@ printf fixture > "${11}"
         self.assertIn("Replace (delete then create): 1", result.stdout)
         self.assertNotIn("secret", result.stdout)
 
-    def test_test_prod_still_require_manual_approval(self):
-        for name in ("test", "prod"):
+    def test_prod_still_requires_manual_approval(self):
+        for name in ("prod",):
             (self.cwd / "environments" / name).mkdir()
             values = {"TARGET_ENV": name, "PLAN_KEY": f"cloud5/ci-plans/v1/{name}/123/1/tfplan"}
             for remove, overrides in [("APPROVED_SHA", {}), ("APPROVED_COMMIT", {}),
@@ -129,6 +131,21 @@ printf fixture > "${11}"
                     self.assertNotEqual(self.run_check({**values, **overrides}, remove=remove).returncode, 0)
                     self.assertFalse(marker.exists())
             self.assertEqual(self.run_check(values).returncode, 0)
+
+    def test_test_automatic_handoff_and_mismatch_fail_closed(self):
+        (self.cwd / "environments/test").mkdir()
+        base = {"TARGET_ENV": "test", "PLAN_KEY": "cloud5/ci-plans/v1/test/123/1/tfplan", "PLAN_ENVIRONMENT": "test"}
+        self.assertEqual(self.run_check(base, remove=("APPROVED_SHA", "APPROVED_COMMIT")).returncode, 0)
+        for key, value in {"PLAN_COMMIT": "b" * 40, "PLAN_RUN_ID": "124", "PLAN_RUN_ATTEMPT": "2", "PLAN_ENVIRONMENT": "dev", "PLAN_VERSION": "invalid version", "PLAN_KEY": "cloud5/ci-plans/v1/prod/123/1/tfplan", "GITHUB_RUN_ATTEMPT": "2"}.items():
+            (self.cwd / "called").unlink(missing_ok=True)
+            with self.subTest(key=key):
+                self.assertNotEqual(self.run_check({**base, key: value}).returncode, 0)
+                self.assertFalse((self.cwd / "called").exists())
+        for version in ("", "None", "null", "x" * 1025):
+            (self.cwd / "called").unlink(missing_ok=True)
+            self.assertNotEqual(self.run_check({**base, "PLAN_VERSION": version}).returncode, 0)
+            self.assertFalse((self.cwd / "called").exists())
+        self.assertNotEqual(self.run_check({**base, "PLAN_SHA": "c" * 64}).returncode, 0)
 
     def test_summary_actions_and_invalid_structures(self):
         labels = {("create",): "Create", ("update",): "Update", ("delete",): "Delete",

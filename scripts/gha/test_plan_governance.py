@@ -110,7 +110,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("TERRAFORM_DESTRUCTION_APPROVAL", dev)
         self.assertLess(dev.index("bash scripts/gha/verify_plan_handoff.sh"), dev.index("check_plan_ownership.py"))
         self.assertLess(dev.index("check_plan_ownership.py"), dev.index("terraform -chdir=environments/dev apply"))
-        for env in ("test", "prod"):
+        for env in ("prod",):
             job = text.split(f"  apply-{env}:", 1)[1].split("\n  plan-", 1)[0]
             self.assertIn("vars.TERRAFORM_APPROVED_PLAN_SHA256", job)
             self.assertIn("vars.TERRAFORM_APPROVED_COMMIT_SHA", job)
@@ -123,8 +123,8 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn("actions/download-artifact", text)
         self.assertNotIn("plan.txt", text)
         self.assertNotIn("TERRAFORM_S3_PLAN_HANDOFF_ENABLED", text)
-        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_PLAN_SHA256"), 2)
-        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_COMMIT_SHA"), 2)
+        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_PLAN_SHA256"), 1)
+        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_COMMIT_SHA"), 1)
         for field in ("commit_sha", "run_id", "run_attempt", "environment"):
             self.assertIn(f"needs.plan-dev.outputs.{field}", text)
         for env in ("dev", "test", "prod"):
@@ -158,9 +158,36 @@ class WorkflowContractTest(unittest.TestCase):
                 self.assertLess(job.index(gate), job.index(apply))
                 self.assertIn("bash scripts/gha/dev_diagnostics.sh gate", job)
                 self.assertIn("bash scripts/gha/dev_diagnostics.sh apply", job)
+            elif env == "test":
+                preflight = "bash scripts/gha/test_diagnostics.sh preflight"
+                self.assertLess(job.index("Verify AWS identity (test apply)"), job.index(preflight))
+                self.assertLess(job.index(preflight), job.index("bash scripts/gha/verify_plan_handoff.sh"))
+                self.assertIn("bash scripts/gha/test_diagnostics.sh gate", job)
+                self.assertIn("bash scripts/gha/test_diagnostics.sh apply", job)
+                self.assertLess(job.index(gate), job.index("Verify final saved plan hash (test)"))
+                self.assertLess(job.index("Verify final saved plan hash (test)"), job.index(apply))
+                self.assertNotIn("TERRAFORM_APPROVED_PLAN_SHA256", job)
             else:
                 self.assertLess(job.index("Require private Apply diagnostics"), job.index("Configure AWS credentials (OIDC)"))
                 self.assertIn("Apply is blocked until confidential diagnostic retention is implemented.", job)
+
+    def test_test_automatic_handoff_is_dispatch_and_flag_guarded(self) -> None:
+        text = self.read_workflow()
+        plan = text.split("  plan-test:", 1)[1].split("  apply-test:", 1)[0]
+        apply = text.split("  apply-test:", 1)[1].split("  plan-prod:", 1)[0]
+        condition = apply.split("    if: >-", 1)[1].split("    runs-on:", 1)[0]
+        for expected in ("vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'", "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'", "inputs.environment == 'test'", "inputs.apply"):
+            self.assertIn(expected, condition)
+        self.assertNotIn("push", condition)
+        self.assertNotIn("pull_request", condition)
+        for field in ("commit_sha", "run_id", "run_attempt", "environment"):
+            self.assertIn(f"{field}: ${{{{ steps.store_plan.outputs.{field} }}}}", plan)
+            self.assertIn(f"needs.plan-test.outputs.{field}", apply)
+        self.assertIn("vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'", plan)
+        self.assertLess(plan.index('test "$GITHUB_RUN_ATTEMPT" = "1"'), plan.index("Configure AWS credentials (OIDC)"))
+        self.assertLess(apply.index('test "$GITHUB_RUN_ATTEMPT" = "1"'), apply.index("Configure AWS credentials (OIDC)"))
+        self.assertIn("python3 scripts/gha/summarize_plan.py", plan)
+        self.assertIn("-lockfile=readonly", plan)
 
 
 if __name__ == "__main__":
