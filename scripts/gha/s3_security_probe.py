@@ -22,7 +22,11 @@ def classify(returncode, stderr, expected):
     code = match.group(1) if match else "UnknownError"
     if code in {"AccessDenied", "AccessDeniedException"}:
         return ("DENY", code, "PASS" if expected == "DENY" else "FAIL")
-    return ("ERROR", code, "ERROR")
+    # Never echo an arbitrary token parsed from private AWS diagnostics.
+    known_errors = {'NoSuchKey', 'NoSuchVersion', 'NoSuchBucket', 'ExpiredToken', 'InvalidToken',
+                    'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'RequestTimeout',
+                    'InvalidRequest', 'InternalError', 'SlowDown'}
+    return ("ERROR", code if code in known_errors else "UnknownError", "ERROR")
 
 
 def aws(*args):
@@ -156,7 +160,12 @@ def main():
     lines = ["| Test | Role | Operation | Expected | Observed | AWS code | Status |", "| --- | --- | --- | --- | --- | --- | --- |"]
     lines += ["| " + " | ".join(row) + " |" for row in records]
     report = "\n".join(lines) + "\n"
+    print('::group::S3 authorization probe results')
+    for row in records:
+        status = 'BLOCKED' if row[4] == 'BLOCKED' else 'FAIL' if row[-1] == 'ERROR' else row[-1]
+        print(f'[{status}] {row[0]} {row[2]}: {status}')
     print(report)
+    print('::endgroup::')
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write(report)
     return int(any(row[-1] != "PASS" for row in records))

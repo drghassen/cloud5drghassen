@@ -53,8 +53,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          echo "::group::TEST runtime validation — 12 checks"
+          status=0
           python3 scripts/gha/validate_test_deployment.py --backup-days 1 --wait-seconds 600 \
-            --report "$RUNNER_TEMP/test-validation-raw.json" > "$RUNNER_TEMP/test-validation.log" 2>&1
+            --report "$RUNNER_TEMP/test-validation-raw.json" 2> "$RUNNER_TEMP/test-validation.log" || status=$?
+          echo "::endgroup::"
+          exit "$status"
 
       - name: Produce public-safe evidence
         id: evidence

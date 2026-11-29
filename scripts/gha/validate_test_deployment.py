@@ -305,29 +305,51 @@ class Validator:
 
 def run(validator, wait_seconds):
     try:
+        print('[INFO] PRE AWS identity verification', flush=True)
         validator.identity()
     except (CheckError, KeyError, TypeError, ValueError):
+        print('[FAIL] PRE AWS identity verification', flush=True)
         return [{'id':'PRE','name':'AWS identity','status':'FAIL','detail':'AWS identity check failed'}]
+    print('[PASS] PRE AWS identity verification', flush=True)
     pending = validator.checks()
     results = {}
     deadline = time.monotonic()+wait_seconds
+    attempt = 0
     while pending:
+        attempt += 1
         retry = []
         for ident, name, fn in pending:
+            print(f'[INFO] {ident} {name} — attempt {attempt}', flush=True)
             try:
                 fn()
                 results[ident] = {'id':ident,'name':name,'status':'PASS','detail':'Verified'}
+                print(f'[PASS] {ident} {name} — attempt {attempt}', flush=True)
             except CheckError as exc:
                 results[ident] = {'id':ident,'name':name,'status':'FAIL','detail':str(exc)}
                 retry.append((ident,name,fn))
+                print(f'[WARN] {ident} {name} — attempt {attempt} failed; retry pending', flush=True)
             except (KeyError, TypeError, ValueError, IndexError):
                 results[ident] = {'id':ident,'name':name,'status':'FAIL','detail':'Unexpected AWS response shape'}
                 retry.append((ident,name,fn))
+                print(f'[WARN] {ident} {name} — attempt {attempt} failed; retry pending', flush=True)
         if not retry or time.monotonic() >= deadline:
             break
         pending = retry
+        print(f'[INFO] Retrying {len(retry)} TEST validation check(s) in up to 30 seconds.', flush=True)
         time.sleep(min(30,max(0,deadline-time.monotonic())))
+    print('[INFO] TEST runtime validation final results', flush=True)
+    for result in (results[k] for k in sorted(results)):
+        print(f"[{result['status']}] {result['id']} {result['name']} — final", flush=True)
     return [results[k] for k in sorted(results)]
+
+
+def report_runtime_counts(results):
+    runtime_ids = {f'T{i:02d}' for i in range(1, 13)}
+    passed = {r['id'] for r in results if r['id'] in runtime_ids and r['status'] == 'PASS'}
+    failed = {r['id'] for r in results if r['id'] in runtime_ids and r['status'] == 'FAIL'}
+    skipped = len(runtime_ids - passed - failed)
+    print(f'[INFO] TEST runtime results: {len(passed)}/12 passed, '
+          f'{len(failed)} failed, {skipped} not executed.', flush=True)
 
 
 def main():
@@ -347,8 +369,7 @@ def main():
         passed = len(results) == 12 and all(r['status']=='PASS' for r in results)
         json.dump({'environment':'test','region':REGION,'timestamp':dt.datetime.now(dt.timezone.utc).isoformat(),'status':'PASS' if passed else 'FAIL','checks':results},f,indent=2)
         f.write('\n')
-    for r in results:
-        print(f"{r['id']} {r['status']} {r['name']}: {r['detail']}")
+    report_runtime_counts(results)
     return 0 if passed else 1
 
 if __name__ == '__main__':
