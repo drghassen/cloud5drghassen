@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 
 : "${RUNNER_TEMP:?}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${GITHUB_RUN_ID:?}"
 : "${GITHUB_RUN_ATTEMPT:?}"
 : "${STATE_BUCKET:?}"
@@ -26,6 +27,12 @@ upload() {
   printf 'Private diagnostic: %s; version: %s\n' "$prefix/$kind.log" "$version"
 }
 
+run_private() {
+  local kind="$1"
+  shift
+  python3 "$script_dir/private_command.py" dev "$kind" "$private_dir/$kind.log" -- "$@"
+}
+
 case "$operation" in
   preflight)
     test "$#" -eq 0
@@ -40,7 +47,7 @@ case "$operation" in
     test "$#" -gt 0
     test -d "$private_dir"
     command_status=0
-    "$@" > "$private_dir/$operation.log" 2>&1 || command_status=$?
+    run_private "$operation" "$@" || command_status=$?
     upload_status=0
     upload "$operation" || upload_status=$?
     if (( upload_status != 0 )); then

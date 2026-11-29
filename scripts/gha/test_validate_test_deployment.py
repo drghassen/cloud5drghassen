@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from unittest.mock import Mock, patch
 import validate_test_deployment as v
@@ -32,6 +34,36 @@ class ValidationTests(unittest.TestCase):
         bad = Mock(side_effect=v.CheckError('not ready'))
         validator.checks.return_value = [('T01','pass',Mock()),('T02','fail',bad)]
         self.assertEqual([r['status'] for r in v.run(validator,0)], ['PASS','FAIL'])
+
+    def test_each_check_logs_attempt_retry_and_final_without_detail(self):
+        validator = Mock()
+        check = Mock(side_effect=[v.CheckError('PRIVATE DETAIL'), None])
+        validator.checks.return_value = [('T01', 'HTTP smoke test', check)]
+        output = io.StringIO()
+        with patch('validate_test_deployment.time.monotonic', side_effect=[0, 0, 0, 0]), \
+             patch('validate_test_deployment.time.sleep'), contextlib.redirect_stdout(output):
+            results = v.run(validator, 30)
+        text = output.getvalue()
+        self.assertEqual(results[0]['status'], 'PASS')
+        self.assertIn('[INFO] T01 HTTP smoke test — attempt 1', text)
+        self.assertIn('[WARN] T01 HTTP smoke test — attempt 1 failed; retry pending', text)
+        self.assertIn('[PASS] T01 HTTP smoke test — attempt 2', text)
+        self.assertIn('[PASS] T01 HTTP smoke test — final', text)
+        self.assertNotIn('PRIVATE DETAIL', text)
+
+    def test_runtime_final_counts(self):
+        cases = [
+            ([{'id': f'T{i:02d}', 'status': 'PASS'} for i in range(1, 13)],
+             '12/12 passed, 0 failed, 0 not executed'),
+            ([{'id': 'T01', 'status': 'PASS'}, {'id': 'T02', 'status': 'FAIL'}],
+             '1/12 passed, 1 failed, 10 not executed'),
+            ([{'id': 'PRE', 'status': 'FAIL'}],
+             '0/12 passed, 0 failed, 12 not executed'),
+        ]
+        for results, expected in cases:
+            with self.subTest(results=results), contextlib.redirect_stdout(io.StringIO()) as output:
+                v.report_runtime_counts(results)
+                self.assertIn(expected, output.getvalue())
 
     @patch('validate_test_deployment.aws')
     def test_identity(self, aws):

@@ -157,8 +157,10 @@ jobs:
             bootstrap/github-terraform-test-prod-plan \
             bootstrap/github-terraform-test-prod-apply \
             bootstrap/github-terraform-test-validation; do
+            echo "[INFO] Validating Terraform root: $root"
             terraform -chdir="$root" init -backend=false -input=false
             terraform -chdir="$root" validate
+            echo "[PASS] Terraform root validated: $root"
           done
 
       - name: Test required infrastructure modules
@@ -166,8 +168,10 @@ jobs:
         run: |
           set -euo pipefail
           for module in network security load-balancer compute database storage github-terraform-plan github-terraform-apply github-terraform-extensions notifications monitoring; do
+            echo "[INFO] Testing Terraform module: $module"
             terraform -chdir="modules/$module" init -backend=false -input=false
             terraform -chdir="modules/$module" test
+            echo "[PASS] Terraform module tested: $module"
           done
 
       - name: Test S3 bootstrap with mocks
@@ -272,9 +276,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform -chdir=environments/dev plan -input=false \
+          bash scripts/gha/private_terraform.sh dev plan \
+            terraform -chdir=environments/dev plan -input=false \
             -var-file="terraform.tfvars.example" \
-            -out=tfplan > "$RUNNER_TEMP/terraform-dev-plan.log" 2>&1 || { echo "Terraform DEV plan failed; details remain on the runner." >&2; exit 1; }
+            -out=tfplan
+
+      - name: Report Terraform plan actions (dev)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Terraform DEV plan action counts"
+          summary="$(terraform -chdir=environments/dev show -json tfplan 2> "$RUNNER_TEMP/dev-show.err" | python3 scripts/gha/summarize_plan.py)"
+          printf '[PASS] Terraform DEV plan analyzed.\n%s\n' "$summary"
+          printf '## DEV Terraform plan\n%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "::endgroup::"
       - name: Store failed plan diagnostic privately (dev)
         if: failure() && steps.terraform_plan.outcome == 'failure' && vars.TERRAFORM_DEV_S3_PLAN_HANDOFF_ENABLED == 'true'
         env:
@@ -305,12 +320,7 @@ jobs:
           test "$version" != "null"
           printf 'plan_key=%s\nplan_sha=%s\nplan_version=%s\nplan_bucket=%s\n' "$key" "$sha" "$version" "$STATE_BUCKET" >> "$GITHUB_OUTPUT"
           printf 'commit_sha=%s\nrun_id=%s\nrun_attempt=%s\nenvironment=dev\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if ! terraform -chdir=environments/dev show -json tfplan 2> "$RUNNER_TEMP/dev-show.err" | python3 scripts/gha/summarize_plan.py > "$RUNNER_TEMP/dev-summary.txt"; then
-            echo 'DEV plan summary failed.' >&2
-            exit 1
-          fi
           printf '### DEV plan metadata\n\n- Environment: `dev`\n- Commit SHA: `%s`\n- Run ID: `%s`\n- Run attempt: `%s`\n- Plan SHA-256: `%s`\n- S3 object key: `%s`\n- S3 version ID: `%s`\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/dev-summary.txt" >> "$GITHUB_STEP_SUMMARY"
 
   apply-dev:
     name: Apply DEV
@@ -490,9 +500,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform -chdir=environments/test plan -input=false \
+          bash scripts/gha/private_terraform.sh test plan \
+            terraform -chdir=environments/test plan -input=false \
             -var-file="terraform.tfvars.example" \
-            -out=tfplan > "$RUNNER_TEMP/terraform-test-plan.log" 2>&1 || { echo "Terraform TEST plan failed; details remain on the runner." >&2; exit 1; }
+            -out=tfplan
+
+      - name: Report Terraform plan actions (test)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Terraform TEST plan action counts"
+          summary="$(terraform -chdir=environments/test show -json tfplan 2> "$RUNNER_TEMP/test-show.err" | python3 scripts/gha/summarize_plan.py)"
+          printf '[PASS] Terraform TEST plan analyzed.\n%s\n' "$summary"
+          printf '## TEST Terraform plan\n%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "::endgroup::"
       - name: Store failed plan diagnostic privately (test)
         if: failure() && steps.terraform_plan.outcome == 'failure' && vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'
         env:
@@ -524,12 +545,7 @@ jobs:
           [[ "$version" =~ ^[A-Za-z0-9._+=/-]+$ && ${#version} -le 1024 ]]
           printf 'plan_key=%s\nplan_sha=%s\nplan_version=%s\nplan_bucket=%s\n' "$key" "$sha" "$version" "$STATE_BUCKET" >> "$GITHUB_OUTPUT"
           printf 'commit_sha=%s\nrun_id=%s\nrun_attempt=%s\nenvironment=test\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if ! terraform -chdir=environments/test show -json tfplan 2> "$RUNNER_TEMP/test-show.err" | python3 scripts/gha/summarize_plan.py > "$RUNNER_TEMP/test-summary.txt"; then
-            echo 'TEST plan summary failed.' >&2
-            exit 1
-          fi
           printf '### TEST plan metadata\n\n- Environment: `test`\n- Commit SHA: `%s`\n- Run ID: `%s`\n- Run attempt: `%s`\n- Plan SHA-256: `%s`\n- S3 object key: `%s`\n- S3 version ID: `%s`\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/test-summary.txt" >> "$GITHUB_STEP_SUMMARY"
 
   apply-test:
     name: Apply TEST
@@ -723,9 +739,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform -chdir=environments/prod plan -input=false \
+          bash scripts/gha/private_terraform.sh prod plan \
+            terraform -chdir=environments/prod plan -input=false \
             -var-file="terraform.tfvars.example" \
-            -out=tfplan > "$RUNNER_TEMP/terraform-prod-plan.log" 2>&1 || { echo "Terraform PROD plan failed; details remain on the runner." >&2; exit 1; }
+            -out=tfplan
+
+      - name: Report Terraform plan actions (prod)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Terraform PROD plan action counts"
+          summary="$(terraform -chdir=environments/prod show -json tfplan 2> "$RUNNER_TEMP/prod-show.err" | python3 scripts/gha/summarize_plan.py)"
+          printf '[PASS] Terraform PROD plan analyzed.\n%s\n' "$summary"
+          printf '## PROD Terraform plan\n%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "::endgroup::"
       - name: Store failed plan diagnostic privately (prod)
         if: failure() && steps.terraform_plan.outcome == 'failure' && vars.TERRAFORM_PROD_S3_PLAN_HANDOFF_ENABLED == 'true'
         env:
@@ -779,7 +806,7 @@ jobs:
       - name: Require private Apply diagnostics (prod)
         shell: bash
         run: |
-          echo "Apply is blocked until confidential diagnostic retention is implemented." >&2
+          echo "[BLOCKED] PROD Apply is blocked until confidential diagnostic retention is implemented." >&2
           exit 1
 
       - name: Check out repository
@@ -842,9 +869,11 @@ jobs:
           TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
         shell: bash
         run: |
-          python3 scripts/gha/check_plan_ownership.py --environment prod --plan environments/prod/tfplan > "$RUNNER_TEMP/terraform-prod-ownership.log" 2>&1 || { echo "Ownership gate failed; diagnostic remains on the runner." >&2; exit 1; }
+          bash scripts/gha/private_terraform.sh prod ownership \
+            python3 scripts/gha/check_plan_ownership.py --environment prod --plan environments/prod/tfplan
 
       - name: Apply Terraform plan (prod)
         shell: bash
         run: |
-          terraform -chdir=environments/prod apply -input=false tfplan > "$RUNNER_TEMP/terraform-prod-apply.log" 2>&1 || { echo "Terraform PROD apply failed; diagnostic remains on the runner." >&2; exit 1; }
+          bash scripts/gha/private_terraform.sh prod apply \
+            terraform -chdir=environments/prod apply -input=false tfplan

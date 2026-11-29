@@ -132,7 +132,9 @@ class WorkflowContractTest(unittest.TestCase):
         for env in ("dev", "test", "prod"):
             self.assertEqual(text.count(f"vars.TERRAFORM_{env.upper()}_S3_PLAN_HANDOFF_ENABLED == 'true'"), 3)
             self.assertIn(f"github.event_name == 'workflow_dispatch' && inputs.environment == '{env}' && inputs.apply", text)
-            self.assertIn(f'-out=tfplan > "$RUNNER_TEMP/terraform-{env}-plan.log" 2>&1', text)
+            self.assertIn(f'bash scripts/gha/private_terraform.sh {env} plan', text)
+            self.assertIn(f'terraform -chdir=environments/{env} plan -input=false', text)
+            self.assertIn(f'name: Report Terraform plan actions ({env})', text)
             self.assertIn(f'cloud5/ci-plans/v1/{env}/${{GITHUB_RUN_ID}}/${{GITHUB_RUN_ATTEMPT}}/tfplan', text)
             self.assertIn(f'cloud5/ci-plans/v1/{env}/${{GITHUB_RUN_ID}}/${{GITHUB_RUN_ATTEMPT}}/diagnostics/plan.log', text)
         self.assertEqual(text.count("bash scripts/gha/verify_plan_handoff.sh"), 3)
