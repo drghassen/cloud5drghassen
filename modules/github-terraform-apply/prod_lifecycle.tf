@@ -7,6 +7,18 @@ resource "aws_iam_policy" "prod_resource_lifecycle" {
     Version = "2012-10-17"
     Statement = [
       {
+        Sid      = "ManageProdASGMetrics"
+        Effect   = "Allow"
+        Action   = ["autoscaling:EnableMetricsCollection", "autoscaling:DisableMetricsCollection"]
+        Resource = local.auto_scaling_group_arn
+        Condition = {
+          StringEquals = merge(
+            { "aws:RequestedRegion" = var.aws_region },
+            local.required_existing_tags
+          )
+        }
+      },
+      {
         Sid    = "CreateNatGatewayUsingOwnedProdResources"
         Effect = "Allow"
         Action = ["ec2:CreateNatGateway"]
