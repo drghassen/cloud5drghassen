@@ -151,7 +151,7 @@ run "test_apply_role_is_scoped_to_test_state_and_environment" {
   assert {
     condition = (
       length(aws_iam_policy.test_resource_lifecycle) == 1 &&
-      length(jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement) == 6 &&
+      length(jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement) == 7 &&
       !strcontains(aws_iam_policy.test_resource_lifecycle[0].policy, "ec2:CreateTags") &&
       one([for statement in jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement : statement if statement.Sid == "TagOnlyTheTestStorageBucket"]).Resource == "arn:aws:s3:::cloud5-infra-test-storage-326553917564" &&
       one([for statement in jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement : statement if statement.Sid == "CreateOnlyTheTestInstanceRole"]).Resource == "arn:aws:iam::326553917564:role/cloud5-infra-test-web-instance-role" &&

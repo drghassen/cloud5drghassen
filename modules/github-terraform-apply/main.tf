@@ -584,6 +584,19 @@ resource "aws_iam_policy" "test_resource_lifecycle" {
     Version = "2012-10-17"
     Statement = [
       {
+        Sid    = "CreateNatGatewayUsingOwnedTestResources"
+        Effect = "Allow"
+        Action = ["ec2:CreateNatGateway"]
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:elastic-ip/*",
+          "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:subnet/*",
+          "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:vpc/*"
+        ]
+        Condition = {
+          StringEquals = merge({ "aws:RequestedRegion" = var.aws_region }, local.required_existing_tags)
+        }
+      },
+      {
         Sid      = "CreateRoutesInOwnedTestRouteTables"
         Effect   = "Allow"
         Action   = ["ec2:CreateRoute"]
