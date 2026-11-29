@@ -269,19 +269,22 @@ STORAGE_CHILDREN = {
 }
 
 
-def verify_test_greenfield_network(plan, resource, required):
-    """Recognize only the audited TEST topology; HCL hashes bind indexed expressions."""
+def verify_greenfield_network(plan, resource, environment, required):
+    """Recognize the audited TEST and PROD topologies; HCL hashes bind indexed expressions."""
+    if environment not in ("test", "prod"):
+        raise ValueError("Unsupported greenfield environment")
+    nat_count = 1 if environment == "test" else 2
     root = Path(__file__).resolve().parents[2]
     hashes = {
         "modules/network/main.tf": "14a80fff87dd4437d2929db210b269d057baf74deb19512d9b5a4ed1e8d28a04",
-        "environments/test/main.tf": "43ec68ae0f1afdf98be22a33e58df562ff4cca25d7dd8dd03d06de1b1ccfea38",
+        f"environments/{environment}/main.tf": "43ec68ae0f1afdf98be22a33e58df562ff4cca25d7dd8dd03d06de1b1ccfea38" if environment == "test" else "13d96c3030f6079cc0d61ef719028ab69be5470c14ffd84cee5df49f3bf28af6",
     }
     for path, expected in hashes.items():
         if hashlib.sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest() != expected:
             raise ValueError("audited network HCL contract changed")
     try:
-        if plan["variables"]["nat_gateway_count"]["value"] != 1:
-            raise ValueError("TEST NAT count is not one")
+        if plan["variables"]["nat_gateway_count"]["value"] != nat_count:
+            raise ValueError("Unexpected NAT count")
         call = plan["configuration"]["root_module"]["module_calls"]["network"]
         if call["source"] != "../../modules/network" or set(call["expressions"]["nat_gateway_count"]["references"]) != {"var.nat_gateway_count"}:
             raise ValueError("network module inputs not verified")
@@ -318,16 +321,20 @@ def verify_test_greenfield_network(plan, resource, required):
         raise ValueError("network configuration evidence missing") from None
     address = resource["address"]
     parent_specs = {
-        "module.network.aws_vpc.this": ("aws_vpc", "cloud5-infra-test-vpc"),
-        "module.network.aws_route_table.public": ("aws_route_table", "cloud5-infra-test-public-rt"),
-        "module.network.aws_route_table.private_db": ("aws_route_table", "cloud5-infra-test-private-db-rt"),
-        "module.network.aws_internet_gateway.this": ("aws_internet_gateway", "cloud5-infra-test-igw"),
-        "module.network.aws_nat_gateway.this[0]": ("aws_nat_gateway", "cloud5-infra-test-nat-gateway-1"),
+        "module.network.aws_vpc.this": ("aws_vpc", f"cloud5-infra-{environment}-vpc"),
+        "module.network.aws_route_table.public": ("aws_route_table", f"cloud5-infra-{environment}-public-rt"),
+        "module.network.aws_route_table.private_db": ("aws_route_table", f"cloud5-infra-{environment}-private-db-rt"),
+        "module.network.aws_internet_gateway.this": ("aws_internet_gateway", f"cloud5-infra-{environment}-igw"),
     }
+    for i in range(nat_count):
+        parent_specs[f"module.network.aws_nat_gateway.this[{i}]"] = (
+            "aws_nat_gateway",
+            f"cloud5-infra-{environment}-nat-gateway-{i + 1}",
+        )
     for i in range(2):
-        parent_specs[f"module.network.aws_route_table.private_app[{i}]"] = ("aws_route_table", f"cloud5-infra-test-private-app-{i + 1}-rt")
+        parent_specs[f"module.network.aws_route_table.private_app[{i}]"] = ("aws_route_table", f"cloud5-infra-{environment}-private-app-{i + 1}-rt")
         for tier, label in (("public", "public"), ("private_app", "private-app"), ("private_db", "private-db")):
-            parent_specs[f"module.network.aws_subnet.{tier}[{i}]"] = ("aws_subnet", f"cloud5-infra-test-{label}-{i + 1}")
+            parent_specs[f"module.network.aws_subnet.{tier}[{i}]"] = ("aws_subnet", f"cloud5-infra-{environment}-{label}-{i + 1}")
     parent_changes = {}
     for parent_address, (kind, name) in parent_specs.items():
         found = [r for r in plan["resource_changes"] if r.get("address") == parent_address and r.get("type") == kind and r.get("mode") == "managed"]
@@ -340,8 +347,13 @@ def verify_test_greenfield_network(plan, resource, required):
             raise ValueError(f"{address}: audited parent ownership not verified")
         parent_changes[parent_address] = change
     nat_instances = [r for r in plan["resource_changes"] if r.get("mode") == "managed" and r.get("type") == "aws_nat_gateway" and r.get("address", "").startswith("module.network.aws_nat_gateway.this[")]
-    if len(nat_instances) != 1 or nat_instances[0].get("address") != "module.network.aws_nat_gateway.this[0]":
-        raise ValueError(f"{address}: TEST greenfield NAT topology not verified")
+    if len(nat_instances) != nat_count or {
+        r.get("address") for r in nat_instances
+    } != {
+        f"module.network.aws_nat_gateway.this[{i}]"
+        for i in range(nat_count)
+    }:
+        raise ValueError(f"{address}: Greenfield NAT topology not verified")
     child = resource["change"]
     if child.get("actions") != ["create"] or not isinstance(child.get("after"), dict) or not isinstance(child.get("after_unknown"), dict):
         raise ValueError(f"{address}: not an auditable greenfield creation")
@@ -361,7 +373,7 @@ def verify_test_greenfield_network(plan, resource, required):
         expected_fields = ("route_table_id", "gateway_id")
     else:
         index = int(re.fullmatch(r"module\.network\.aws_route\.private_app_internet\[([01])\]", address).group(1))
-        parent_addresses = (f"module.network.aws_route_table.private_app[{index}]", "module.network.aws_nat_gateway.this[0]")
+        parent_addresses = (f"module.network.aws_route_table.private_app[{index}]", f"module.network.aws_nat_gateway.this[{0 if nat_count == 1 else index}]")
         expected_fields = ("route_table_id", "nat_gateway_id")
     for field, parent_address in zip(expected_fields, parent_addresses):
         parent_change = parent_changes[parent_address]
@@ -425,9 +437,9 @@ def verify_network_child(plan, resource, environment, required, approval, commit
             raise ValueError(f"{address}: network child data missing")
         alternate_targets = ("gateway_id", "nat_gateway_id", "egress_only_gateway_id", "transit_gateway_id", "vpc_endpoint_id", "vpc_peering_connection_id", "destination_ipv6_cidr_block", "destination_prefix_list_id")
         if side == "after" and (not isinstance(change.get("after_unknown"), dict) or any(unknown(change["after_unknown"].get(k)) for k in ("route_table_id", field, "destination_cidr_block") + (alternate_targets if not match else ()))):
-            if environment != "test":
+            if environment not in ("test", "prod"):
                 raise ValueError(f"{address}: network identifiers unknown")
-            verify_test_greenfield_network(plan, resource, required)
+            verify_greenfield_network(plan, resource, environment, required)
             continue
         table_value = parent(table, "aws_route_table", side)
         target_type = "aws_subnet" if match else "aws_nat_gateway" if private_route else "aws_internet_gateway"

@@ -68,3 +68,26 @@ module "test_extensions" {
   })
   enable_diagnostics = true
 }
+
+
+# Private diagnostics for PROD Apply.
+module "prod_extensions" {
+  source = "../../modules/github-terraform-extensions"
+
+  environment       = "prod"
+  role_type         = "apply"
+  role_name         = module.github_terraform_apply["prod"].role_name
+  name_prefix       = local.environments.prod.name_prefix
+  aws_region        = var.aws_region
+  aws_account_id    = data.aws_caller_identity.current.account_id
+  state_bucket_name = var.state_bucket_name
+
+  common_tags = merge(local.common_tags, {
+    Environment = "prod"
+    Component   = "github-terraform-prod-apply"
+  })
+
+  enable_monitoring    = false
+  enable_notifications = false
+  enable_diagnostics   = true
+}

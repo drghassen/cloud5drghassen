@@ -26,6 +26,7 @@ locals {
   diagnostics_retention = {
     dev  = { current_days = 7, noncurrent_days = 1 }
     test = { current_days = 7, noncurrent_days = 1 }
+    prod = { current_days = 7, noncurrent_days = 1 }
   }
 
   common_tags = {
