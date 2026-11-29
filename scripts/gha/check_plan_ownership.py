@@ -260,6 +260,230 @@ def verify_alarm_actions(address, change, environment):
         raise ValueError(f"{address}: unexpected insufficient-data action")
 
 
+STORAGE_CHILDREN = {
+    f"module.storage.{kind}.this": kind for kind in (
+        "aws_s3_bucket_public_access_block", "aws_s3_bucket_ownership_controls",
+        "aws_s3_bucket_versioning", "aws_s3_bucket_server_side_encryption_configuration",
+        "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_policy",
+    )
+}
+
+
+def verify_test_greenfield_network(plan, resource, required):
+    """Recognize only the audited TEST topology; HCL hashes bind indexed expressions."""
+    root = Path(__file__).resolve().parents[2]
+    hashes = {
+        "modules/network/main.tf": "14a80fff87dd4437d2929db210b269d057baf74deb19512d9b5a4ed1e8d28a04",
+        "environments/test/main.tf": "43ec68ae0f1afdf98be22a33e58df562ff4cca25d7dd8dd03d06de1b1ccfea38",
+    }
+    for path, expected in hashes.items():
+        if hashlib.sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest() != expected:
+            raise ValueError("audited network HCL contract changed")
+    try:
+        if plan["variables"]["nat_gateway_count"]["value"] != 1:
+            raise ValueError("TEST NAT count is not one")
+        call = plan["configuration"]["root_module"]["module_calls"]["network"]
+        if call["source"] != "../../modules/network" or set(call["expressions"]["nat_gateway_count"]["references"]) != {"var.nat_gateway_count"}:
+            raise ValueError("network module inputs not verified")
+        configs = call["module"]["resources"]
+        refs = {
+            "aws_route.public_internet": {"route_table_id": {"aws_route_table.public.id", "aws_route_table.public"}, "gateway_id": {"aws_internet_gateway.this.id", "aws_internet_gateway.this"}},
+            "aws_route.private_app_internet": {"route_table_id": {"aws_route_table.private_app", "count.index"}, "nat_gateway_id": {"aws_nat_gateway.this", "var.nat_gateway_count", "count.index"}},
+            "aws_route_table_association.public": {"subnet_id": {"aws_subnet.public", "count.index"}, "route_table_id": {"aws_route_table.public.id", "aws_route_table.public"}},
+            "aws_route_table_association.private_app": {"subnet_id": {"aws_subnet.private_app", "count.index"}, "route_table_id": {"aws_route_table.private_app", "count.index"}},
+            "aws_route_table_association.private_db": {"subnet_id": {"aws_subnet.private_db", "count.index"}, "route_table_id": {"aws_route_table.private_db.id", "aws_route_table.private_db"}},
+        }
+        for parent in ("aws_internet_gateway.this", "aws_route_table.public", "aws_route_table.private_app", "aws_route_table.private_db", "aws_subnet.public", "aws_subnet.private_app", "aws_subnet.private_db"):
+            refs[parent] = {"vpc_id": {"aws_vpc.this.id", "aws_vpc.this"}}
+        refs["aws_nat_gateway.this"] = {"subnet_id": {"aws_subnet.public", "count.index"}}
+        for name, fields in refs.items():
+            candidates = [r for r in configs if r.get("address") == name]
+            if len(candidates) != 1:
+                raise ValueError("network configuration resource missing")
+            if name.startswith("aws_route.") or name.startswith("aws_route_table_association."):
+                expected_keys = set(fields) | ({"destination_cidr_block"} if name.startswith("aws_route.") else set())
+                if set(candidates[0].get("expressions", {})) != expected_keys:
+                    raise ValueError("network configuration has unexpected expressions")
+                if name.startswith("aws_route.") and candidates[0]["expressions"]["destination_cidr_block"].get("constant_value") != "0.0.0.0/0":
+                    raise ValueError("network route destination expression changed")
+            for field, expected in fields.items():
+                if set(candidates[0]["expressions"][field]["references"]) != expected:
+                    raise ValueError("network configuration references changed")
+        counts = {"aws_route.private_app_internet": "var.availability_zones", "aws_route_table_association.public": "aws_subnet.public", "aws_route_table_association.private_app": "aws_subnet.private_app", "aws_route_table_association.private_db": "aws_subnet.private_db", "aws_nat_gateway.this": "var.nat_gateway_count"}
+        for name, ref in counts.items():
+            entry = [r for r in configs if r.get("address") == name]
+            if len(entry) != 1 or set(entry[0]["count_expression"]["references"]) != {ref}:
+                raise ValueError("network count expression changed")
+    except (KeyError, TypeError, IndexError):
+        raise ValueError("network configuration evidence missing") from None
+    address = resource["address"]
+    parent_specs = {
+        "module.network.aws_vpc.this": ("aws_vpc", "cloud5-infra-test-vpc"),
+        "module.network.aws_route_table.public": ("aws_route_table", "cloud5-infra-test-public-rt"),
+        "module.network.aws_route_table.private_db": ("aws_route_table", "cloud5-infra-test-private-db-rt"),
+        "module.network.aws_internet_gateway.this": ("aws_internet_gateway", "cloud5-infra-test-igw"),
+        "module.network.aws_nat_gateway.this[0]": ("aws_nat_gateway", "cloud5-infra-test-nat-gateway-1"),
+    }
+    for i in range(2):
+        parent_specs[f"module.network.aws_route_table.private_app[{i}]"] = ("aws_route_table", f"cloud5-infra-test-private-app-{i + 1}-rt")
+        for tier, label in (("public", "public"), ("private_app", "private-app"), ("private_db", "private-db")):
+            parent_specs[f"module.network.aws_subnet.{tier}[{i}]"] = ("aws_subnet", f"cloud5-infra-test-{label}-{i + 1}")
+    for parent_address, (kind, name) in parent_specs.items():
+        found = [r for r in plan["resource_changes"] if r.get("address") == parent_address and r.get("type") == kind and r.get("mode") == "managed"]
+        if len(found) != 1 or found[0].get("change", {}).get("actions") != ["create"]:
+            raise ValueError(f"{address}: greenfield parent absent or not a creation")
+        change = found[0]["change"]
+        after, metadata = change.get("after"), change.get("after_unknown")
+        parent_tags = tags(after, kind)
+        if not isinstance(metadata, dict) or any(unknown(metadata.get(k)) for k in ("tags", "tags_all")) or parent_tags is None or any(parent_tags.get(k) != v for k, v in {**required, "Name": name}.items()):
+            raise ValueError(f"{address}: greenfield parent ownership not verified")
+    nat_instances = [r for r in plan["resource_changes"] if r.get("mode") == "managed" and r.get("type") == "aws_nat_gateway" and r.get("address", "").startswith("module.network.aws_nat_gateway.this[")]
+    if len(nat_instances) != 1 or nat_instances[0].get("address") != "module.network.aws_nat_gateway.this[0]":
+        raise ValueError(f"{address}: TEST greenfield NAT topology not verified")
+    child = resource["change"]
+    if child.get("actions") != ["create"] or not isinstance(child.get("after"), dict) or not isinstance(child.get("after_unknown"), dict):
+        raise ValueError(f"{address}: not an auditable greenfield creation")
+    after, metadata = child["after"], child["after_unknown"]
+    expected_fields = ("route_table_id", "subnet_id") if resource["type"] == "aws_route_table_association" else (
+        "route_table_id", "gateway_id" if address.endswith("public_internet") and "private_app_internet" not in address else "nat_gateway_id"
+    )
+    if any(metadata.get(k) is not True or after.get(k) not in (None, "") for k in expected_fields):
+        raise ValueError(f"{address}: greenfield links must be consistently unknown")
+    if resource["type"] == "aws_route":
+        other = "nat_gateway_id" if expected_fields[1] == "gateway_id" else "gateway_id"
+        if after.get(other) not in (None, "") or unknown(metadata.get(other)):
+            raise ValueError(f"{address}: unexpected additional route target")
+    if resource["type"] == "aws_route" and (after.get("destination_cidr_block") != "0.0.0.0/0" or unknown(metadata.get("destination_cidr_block"))):
+        raise ValueError(f"{address}: route destination unknown or invalid")
+    for key in ("egress_only_gateway_id", "transit_gateway_id", "vpc_endpoint_id", "vpc_peering_connection_id", "destination_ipv6_cidr_block", "destination_prefix_list_id"):
+        if after.get(key) not in (None, "") or unknown(metadata.get(key)):
+            raise ValueError(f"{address}: alternative route target not verified")
+
+
+def verify_network_child(plan, resource, environment, required, approval, commit, digest):
+    address, kind, change = resource["address"], resource["type"], resource["change"]
+    route = "module.network.aws_route."
+    association = "module.network.aws_route_table_association."
+    match = re.fullmatch(r"module\.network\.aws_route_table_association\.(public|private_app|private_db)\[([01])\]", address)
+    private_route = re.fullmatch(r"module\.network\.aws_route\.private_app_internet\[([01])\]", address)
+    if address == route + "public_internet":
+        table, target, field = "module.network.aws_route_table.public", "module.network.aws_internet_gateway.this", "gateway_id"
+    elif private_route:
+        index = int(private_route.group(1))
+        nat_addresses = {r.get("address") for r in plan["resource_changes"] if r.get("type") == "aws_nat_gateway" and r.get("address") in {"module.network.aws_nat_gateway.this[0]", "module.network.aws_nat_gateway.this[1]"}}
+        if nat_addresses not in ({"module.network.aws_nat_gateway.this[0]"}, {"module.network.aws_nat_gateway.this[0]", "module.network.aws_nat_gateway.this[1]"}):
+            raise ValueError(f"{address}: NAT topology not verified")
+        nat_index = 0 if len(nat_addresses) == 1 else index
+        table, target, field = f"module.network.aws_route_table.private_app[{index}]", f"module.network.aws_nat_gateway.this[{nat_index}]", "nat_gateway_id"
+    elif match:
+        tier, index = match.group(1), int(match.group(2))
+        table = f"module.network.aws_route_table.private_app[{index}]" if tier == "private_app" else f"module.network.aws_route_table.{tier}"
+        target, field = f"module.network.aws_subnet.{tier}[{index}]", "subnet_id"
+    else:
+        raise ValueError(f"{address}: unexpected network child")
+    if kind != ("aws_route_table_association" if match else "aws_route"):
+        raise ValueError(f"{address}: invalid network child type")
+    if "delete" in change["actions"] and not approved(approval, environment, commit, digest, address):
+        raise ValueError(f"{address}: deletion or replacement not specifically approved")
+    def parent(address_to_find, expected_type, side):
+        found = [r for r in plan["resource_changes"] if r.get("address") == address_to_find and r.get("type") == expected_type and r.get("mode") == "managed"]
+        if len(found) != 1 or not isinstance(found[0].get("change"), dict):
+            raise ValueError(f"{address}: network parent missing or ambiguous")
+        record = found[0]["change"]
+        value = record.get(side)
+        if not isinstance(value, dict) or tags(value, expected_type) is None or any(tags(value, expected_type).get(k) != v for k, v in required.items()):
+            raise ValueError(f"{address}: network parent ownership not verified")
+        if side == "after" and (not isinstance(record.get("after_unknown"), dict) or any(unknown(record["after_unknown"].get(k)) for k in ("id", "vpc_id", "subnet_id", "tags", "tags_all"))):
+            raise ValueError(f"{address}: network parent identifiers unknown")
+        return value
+    actions = change["actions"]
+    for side in (["before"] if "delete" in actions or "create" not in actions else []) + (["after"] if "create" in actions or "update" in actions else []):
+        child = change.get(side)
+        if not isinstance(child, dict):
+            raise ValueError(f"{address}: network child data missing")
+        alternate_targets = ("gateway_id", "nat_gateway_id", "egress_only_gateway_id", "transit_gateway_id", "vpc_endpoint_id", "vpc_peering_connection_id", "destination_ipv6_cidr_block", "destination_prefix_list_id")
+        if side == "after" and (not isinstance(change.get("after_unknown"), dict) or any(unknown(change["after_unknown"].get(k)) for k in ("route_table_id", field, "destination_cidr_block") + (alternate_targets if not match else ()))):
+            if environment != "test":
+                raise ValueError(f"{address}: network identifiers unknown")
+            verify_test_greenfield_network(plan, resource, required)
+            continue
+        table_value = parent(table, "aws_route_table", side)
+        target_type = "aws_subnet" if match else "aws_nat_gateway" if private_route else "aws_internet_gateway"
+        target_value = parent(target, target_type, side)
+        vpc = parent("module.network.aws_vpc.this", "aws_vpc", side)
+        if not vpc.get("id") or table_value.get("vpc_id") != vpc["id"] or not table_value.get("id") or child.get("route_table_id") != table_value["id"] or not target_value.get("id") or child.get(field) != target_value["id"]:
+            raise ValueError(f"{address}: network parent relation not verified")
+        if target_type in {"aws_subnet", "aws_internet_gateway"} and target_value.get("vpc_id") != vpc["id"]:
+            raise ValueError(f"{address}: target VPC not verified")
+        if private_route:
+            subnet = parent(f"module.network.aws_subnet.public[{nat_index}]", "aws_subnet", side)
+            if subnet.get("vpc_id") != vpc["id"] or not subnet.get("id") or target_value.get("subnet_id") != subnet["id"]:
+                raise ValueError(f"{address}: NAT subnet not verified")
+        if not match and (child.get("destination_cidr_block") != "0.0.0.0/0" or any(child.get(k) not in (None, "") for k in alternate_targets if k != field)):
+            raise ValueError(f"{address}: route destination not verified")
+
+
+def verify_storage_child(plan, resource, environment, required, approval, commit, digest):
+    address, kind, change = resource["address"], resource["type"], resource["change"]
+    if STORAGE_CHILDREN.get(address) != kind:
+        raise ValueError(f"{address}: unexpected storage child")
+    actions = change["actions"]
+    if "delete" in actions and not approved(approval, environment, commit, digest, address):
+        raise ValueError(f"{address}: deletion or replacement not specifically approved")
+    parents = [r for r in plan["resource_changes"] if r.get("address") == "module.storage.aws_s3_bucket.this" and r.get("type") == "aws_s3_bucket" and r.get("mode") == "managed"]
+    if len(parents) != 1 or not isinstance(parents[0].get("change"), dict):
+        raise ValueError(f"{address}: storage parent missing or ambiguous")
+    bucket = f"cloud5-infra-{environment}-storage-326553917564"
+    sides = (["before"] if "delete" in actions or "create" not in actions else []) + (["after"] if "create" in actions or "update" in actions else [])
+    for side in sides:
+        child, parent = change.get(side), parents[0]["change"].get(side)
+        if not isinstance(child, dict) or not isinstance(parent, dict):
+            raise ValueError(f"{address}: storage data missing")
+        if side == "after":
+            child_unknown = change.get("after_unknown")
+            parent_unknown = parents[0]["change"].get("after_unknown")
+            if not isinstance(child_unknown, dict) or not isinstance(parent_unknown, dict) or any(unknown(parent_unknown.get(k)) for k in ("bucket", "force_destroy", "tags", "tags_all")):
+                raise ValueError(f"{address}: parent security fields unknown")
+            field = {"aws_s3_bucket_policy": "policy", "aws_s3_bucket_public_access_block": "block_public_acls", "aws_s3_bucket_versioning": "versioning_configuration", "aws_s3_bucket_ownership_controls": "rule", "aws_s3_bucket_server_side_encryption_configuration": "rule", "aws_s3_bucket_lifecycle_configuration": "rule"}[kind]
+            version_unknown = child_unknown.get("versioning_configuration")
+            if kind == "aws_s3_bucket_versioning" and isinstance(version_unknown, list) and len(version_unknown) == 1 and isinstance(version_unknown[0], dict):
+                field_unknown = unknown(version_unknown[0].get("status"))
+            else:
+                field_unknown = unknown(child_unknown.get(field))
+            if unknown(child_unknown.get("bucket")) or field_unknown or (kind == "aws_s3_bucket_public_access_block" and any(unknown(child_unknown.get(k)) for k in ("block_public_policy", "ignore_public_acls", "restrict_public_buckets"))):
+                raise ValueError(f"{address}: child security fields unknown")
+        parent_tags = tags(parent, "aws_s3_bucket")
+        if parent.get("bucket") != bucket or parent.get("force_destroy") is not False or child.get("bucket") != bucket or parent_tags is None or any(parent_tags.get(k) != v for k, v in required.items()):
+            raise ValueError(f"{address}: storage parent not verified")
+        if kind == "aws_s3_bucket_public_access_block":
+            valid = all(child.get(k) is True for k in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"))
+        elif kind == "aws_s3_bucket_ownership_controls":
+            valid = len(child.get("rule") or []) == 1 and child["rule"][0].get("object_ownership") == "BucketOwnerEnforced"
+        elif kind == "aws_s3_bucket_versioning":
+            valid = len(child.get("versioning_configuration") or []) == 1 and child["versioning_configuration"][0].get("status") == "Enabled"
+        elif kind == "aws_s3_bucket_server_side_encryption_configuration":
+            rules = child.get("rule") or []
+            valid = len(rules) == 1 and len(rules[0].get("apply_server_side_encryption_by_default") or []) == 1 and rules[0]["apply_server_side_encryption_by_default"][0].get("sse_algorithm") == "AES256" and not rules[0]["apply_server_side_encryption_by_default"][0].get("kms_master_key_id")
+        elif kind == "aws_s3_bucket_lifecycle_configuration":
+            rules = child.get("rule") or []
+            valid = (len(rules) == 1 and rules[0].get("id") == "expire-old-versions-and-incomplete-uploads"
+                     and rules[0].get("status") == "Enabled"
+                     and not rules[0].get("expiration") and not rules[0].get("transition") and not rules[0].get("noncurrent_version_transition")
+                     and (not rules[0].get("filter") or rules[0]["filter"] == [{"prefix": ""}])
+                     and len(rules[0].get("noncurrent_version_expiration") or []) == 1
+                     and rules[0]["noncurrent_version_expiration"][0].get("noncurrent_days") == 90
+                     and len(rules[0].get("abort_incomplete_multipart_upload") or []) == 1
+                     and rules[0]["abort_incomplete_multipart_upload"][0].get("days_after_initiation") == 7)
+        else:
+            expected = {"Version": "2012-10-17", "Statement": [{"Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*", "Action": "s3:*", "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"], "Condition": {"Bool": {"aws:SecureTransport": "false"}}}]}
+            try:
+                valid = canonical_policy(json.loads(child.get("policy", ""))) == canonical_policy(expected)
+            except (TypeError, ValueError):
+                valid = False
+        if not valid:
+            raise ValueError(f"{address}: storage configuration not verified")
+
+
 def validate_plan(plan, environment, commit, digest, approval=None):
     if environment not in {"dev", "test", "prod"} or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid environment or commit")
@@ -288,6 +512,36 @@ def validate_plan(plan, environment, commit, digest, approval=None):
             raise ValueError(f"{address}: unsupported actions")
         base = INDEX.sub("", address)
         resource_type = resource.get("type")
+        if address.startswith("module.network.aws_route.") or address.startswith("module.network.aws_route_table_association."):
+            verify_network_child(plan, resource, environment, required, approval, commit, digest)
+            continue
+        if address in STORAGE_CHILDREN:
+            verify_storage_child(plan, resource, environment, required, approval, commit, digest)
+            continue
+        if address == "module.security.aws_iam_role_policy_attachment.systems_manager":
+            if resource_type != "aws_iam_role_policy_attachment":
+                raise ValueError(f"{address}: invalid attachment type")
+            if "delete" in actions and not approved(approval, environment, commit, digest, address):
+                raise ValueError(f"{address}: deletion or replacement not specifically approved")
+            parents = [r for r in plan["resource_changes"] if r.get("address") == "module.security.aws_iam_role.web_instance" and r.get("mode") == "managed" and r.get("type") == "aws_iam_role"]
+            if len(parents) != 1 or not isinstance(parents[0].get("change"), dict):
+                raise ValueError(f"{address}: parent role missing or ambiguous")
+            sides = (["before"] if "delete" in actions or "create" not in actions else []) + (["after"] if "create" in actions or "update" in actions else [])
+            expected_role = f"cloud5-infra-{environment}-web-instance-role"
+            for side in sides:
+                child = change.get(side)
+                parent = parents[0]["change"].get(side)
+                if side == "after":
+                    child_unknown = change.get("after_unknown")
+                    parent_unknown = parents[0]["change"].get("after_unknown")
+                    if not isinstance(child_unknown, dict) or not isinstance(parent_unknown, dict) or any(unknown(child_unknown.get(k)) for k in ("role", "policy_arn")) or any(unknown(parent_unknown.get(k)) for k in ("name", "tags", "tags_all")):
+                        raise ValueError(f"{address}: security fields unknown")
+                parent_tags = tags(parent, "aws_iam_role")
+                if (not isinstance(child, dict) or not isinstance(parent, dict) or child.get("role") != expected_role
+                    or parent.get("name") != expected_role or child.get("policy_arn") != "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+                    or parent_tags is None or any(parent_tags.get(k) != v for k, v in required.items())):
+                    raise ValueError(f"{address}: parent role or policy not verified")
+            continue
         if base == "module.compute.aws_autoscaling_policy.cpu_target" and resource_type == "aws_autoscaling_policy":
             if "delete" in actions and not approved(approval, environment, commit, digest, address):
                 raise ValueError(f"{address}: deletion or replacement not specifically approved")
