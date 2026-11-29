@@ -150,5 +150,54 @@ class PlanOwnershipTest(unittest.TestCase):
             self.check(plan, approval)
 
 
+class PartialTestReconciliationTest(unittest.TestCase):
+    TAGS = {"Owner": "drghassen", "Project": "terraform-cloud-project", "Environment": "test", "ManagedBy": "Terraform"}
+    APPROVAL = {
+        "environment": "test", "commit": COMMIT, "sha256": DIGEST,
+        "addresses": ["module.network.aws_default_security_group.this", "module.storage.aws_s3_bucket.this"],
+    }
+
+    def fixture(self):
+        vpc = {
+            "mode": "managed", "address": "module.network.aws_vpc.this", "type": "aws_vpc",
+            "change": {"actions": ["no-op"],
+                       "before": {"id": "vpc-owned", "tags_all": dict(self.TAGS)},
+                       "after": {"id": "vpc-owned", "tags_all": dict(self.TAGS)}, "after_unknown": {}},
+        }
+        sg = {
+            "mode": "managed", "address": "module.network.aws_default_security_group.this", "type": "aws_default_security_group",
+            "change": {"actions": ["delete", "create"],
+                       "before": {"id": "sg-0123456789abcdef0", "arn": "arn:aws:ec2:eu-west-1:326553917564:security-group/sg-0123456789abcdef0", "owner_id": "326553917564", "name": "default", "vpc_id": "vpc-owned", "tags": dict(self.TAGS), "tags_all": {}},
+                       "after": {"vpc_id": "vpc-owned", "ingress": [], "egress": [], "revoke_rules_on_delete": False, "tags_all": {**self.TAGS, "Name": "cloud5-infra-test-default-sg-restricted"}},
+                       "after_unknown": {"tags_all": {}, "tags": {}, "ingress": [], "egress": []}},
+        }
+        bucket_name = "cloud5-infra-test-storage-326553917564"
+        bucket = {
+            "mode": "managed", "address": "module.storage.aws_s3_bucket.this", "type": "aws_s3_bucket",
+            "change": {"actions": ["delete", "create"],
+                       "before": {"id": bucket_name, "arn": f"arn:aws:s3:::{bucket_name}", "bucket": bucket_name, "region": "eu-west-1", "force_destroy": False, "tags": dict(self.TAGS), "tags_all": {}},
+                       "after": {"bucket": bucket_name, "force_destroy": False, "tags_all": {**self.TAGS, "Name": "cloud5-infra-test-storage"}},
+                       "after_unknown": {"tags_all": {}, "tags": {}}},
+        }
+        return {"resource_changes": [vpc, sg, bucket]}
+
+    def test_untagged_resources_rejected_even_with_plan_bound_approval(self):
+        for index in (1, 2):
+            plan = self.fixture()
+            for resource in plan["resource_changes"][1:]:
+                resource["change"]["before"]["tags_all"] = dict(self.TAGS)
+            plan["resource_changes"][index]["change"]["before"]["tags_all"] = {}
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                validate_plan(plan, "test", COMMIT, DIGEST, self.APPROVAL)
+
+    def test_owned_replacements_still_require_approval(self):
+        plan = self.fixture()
+        for resource in plan["resource_changes"][1:]:
+            resource["change"]["before"]["tags_all"] = dict(self.TAGS)
+        with self.assertRaises(ValueError):
+            validate_plan(plan, "test", COMMIT, DIGEST)
+        validate_plan(plan, "test", COMMIT, DIGEST, self.APPROVAL)
+
+
 if __name__ == "__main__":
     unittest.main()

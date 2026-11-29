@@ -110,6 +110,44 @@ class NetworkOwnershipTest(unittest.TestCase):
         changed["resource_changes"][-3]["change"]["after"]["subnet_id"] = "subnet-2"
         with self.assertRaises(ValueError): self.check(changed)
 
+    def test_audited_mixed_existing_parents_and_created_nat(self):
+        plan = self.test_audited_unknown_greenfield_links(build_only=True)
+        for resource in plan["resource_changes"]:
+            if resource["address"] in {"module.network.aws_nat_gateway.this[0]", "module.network.aws_internet_gateway.this"}:
+                continue
+            if resource["address"] in {
+                "module.network.aws_route.private_app_internet[0]",
+                "module.network.aws_route.private_app_internet[1]",
+                "module.network.aws_route.public_internet",
+            }:
+                continue
+            if resource["type"] in {"aws_route_table_association", "aws_route"}:
+                resource["change"]["actions"] = ["no-op"]
+                resource["change"]["before"] = copy.deepcopy(resource["change"]["after"])
+                continue
+            resource["change"]["actions"] = ["no-op"]
+            resource["change"]["after"]["id"] = resource["address"].replace("module.network.", "id-")
+            resource["change"]["before"] = copy.deepcopy(resource["change"]["after"])
+            resource["change"]["after_unknown"].pop("id", None)
+        for resource in plan["resource_changes"]:
+            if resource["address"].startswith("module.network.aws_route.private_app_internet"):
+                index = int(resource["address"][-2])
+                table = next(item for item in plan["resource_changes"] if item["address"] == f"module.network.aws_route_table.private_app[{index}]")
+                resource["change"]["after"]["route_table_id"] = table["change"]["after"]["id"]
+                resource["change"]["after_unknown"].pop("route_table_id", None)
+            elif resource["address"] == "module.network.aws_route.public_internet":
+                table = next(item for item in plan["resource_changes"] if item["address"] == "module.network.aws_route_table.public")
+                resource["change"]["after"]["route_table_id"] = table["change"]["after"]["id"]
+                resource["change"]["after_unknown"].pop("route_table_id", None)
+        self.check(plan)
+        altered = copy.deepcopy(plan)
+        altered["resource_changes"][-1]["change"]["after"]["gateway_id"] = "igw-foreign"
+        with self.assertRaises(ValueError): self.check(altered)
+        changed = copy.deepcopy(plan)
+        route = next(item for item in changed["resource_changes"] if item["address"] == "module.network.aws_route.private_app_internet[0]")
+        route["change"]["after"]["route_table_id"] = "rtb-foreign"
+        with self.assertRaises(ValueError): self.check(changed)
+
     def test_reject_wrong_links_unknown_or_foreign_parents(self):
         for case in ("missing", "wrong-index", "foreign-owner", "wrong-vpc", "wrong-gateway", "unknown", "db-route"):
             plan = fixture()

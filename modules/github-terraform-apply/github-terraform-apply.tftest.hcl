@@ -109,6 +109,11 @@ run "role_is_restricted_to_dev_main" {
     )
     error_message = "The DEV apply role must stay below IAM's inline-policy limit and must not receive administrator access, secret reads, or service-linked role creation."
   }
+
+  assert {
+    condition     = length(aws_iam_policy.test_resource_lifecycle) == 0
+    error_message = "DEV must not receive the TEST lifecycle policy."
+  }
 }
 
 run "test_apply_role_is_scoped_to_test_state_and_environment" {
@@ -141,6 +146,22 @@ run "test_apply_role_is_scoped_to_test_state_and_environment" {
     )
     error_message = "The TEST apply role must trust only the TEST environment on main and update only TEST state."
   }
+
+
+  assert {
+    condition = (
+      length(aws_iam_policy.test_resource_lifecycle) == 1 &&
+      length(jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement) == 6 &&
+      !strcontains(aws_iam_policy.test_resource_lifecycle[0].policy, "ec2:CreateTags") &&
+      one([for statement in jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement : statement if statement.Sid == "TagOnlyTheTestStorageBucket"]).Resource == "arn:aws:s3:::cloud5-infra-test-storage-326553917564" &&
+      one([for statement in jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement : statement if statement.Sid == "CreateOnlyTheTestInstanceRole"]).Resource == "arn:aws:iam::326553917564:role/cloud5-infra-test-web-instance-role" &&
+      one([for statement in jsondecode(aws_iam_policy.test_resource_lifecycle[0].policy).Statement : statement if statement.Sid == "CreateOnlyTheTestInstanceProfile"]).Resource == "arn:aws:iam::326553917564:instance-profile/cloud5-infra-test-web-instance-profile" &&
+      !strcontains(aws_iam_policy.test_resource_lifecycle[0].policy, "\"Action\":\"*\"") &&
+      !strcontains(aws_iam_policy.test_resource_lifecycle[0].policy, "AdministratorAccess") &&
+      length(aws_iam_policy.test_resource_lifecycle[0].policy) < 6144
+    )
+    error_message = "TEST lifecycle permissions must be scoped and contain no default SG recovery grant."
+  }
 }
 
 run "prod_apply_role_is_scoped_to_prod_state_and_environment" {
@@ -172,5 +193,11 @@ run "prod_apply_role_is_scoped_to_prod_state_and_environment" {
       "arn:aws:s3:::cloud5-terraform-drghassen-state-326553917564/cloud5/infrastructure/prod/terraform.tfstate.tflock"
     )
     error_message = "The PROD apply role must trust only the PROD environment on main and update only PROD state."
+  }
+
+
+  assert {
+    condition     = length(aws_iam_policy.test_resource_lifecycle) == 0
+    error_message = "PROD must not receive the TEST lifecycle policy."
   }
 }
