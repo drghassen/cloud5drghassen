@@ -10,7 +10,7 @@ name: terraform-infrastructure
   workflow_dispatch:
     inputs:
       environment:
-        description: Target environment (dev, test, or prod)
+        description: Target environment (test-destroy is destructive when apply=true)
         type: choice
         required: true
         default: dev
@@ -18,17 +18,23 @@ name: terraform-infrastructure
           - dev
           - test
           - prod
+          - test-destroy
       apply:
         description: Apply the generated plan (test and prod require manual approval)
         type: boolean
         required: true
+        default: false
+      auto_destroy:
+        description: After successful TEST runtime validation, plan cleanup and require exact approval
+        type: boolean
+        required: false
         default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('terraform-pr-{0}', github.event.pull_request.number) || format('terraform-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.event_name == 'workflow_dispatch' && (inputs.environment == 'test' || inputs.environment == 'test-destroy') && format('terraform-lifecycle-test-{0}', github.repository) || github.event_name == 'pull_request' && format('terraform-pr-{0}', github.event.pull_request.number) || format('terraform-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -436,7 +442,7 @@ jobs:
       - workflow-security
       - terraform-module-tests
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.environment == 'test')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.environment == 'test' || inputs.environment == 'test-destroy'))
     runs-on: ubuntu-latest
     environment: test-plan
     timeout-minutes: 30
@@ -497,13 +503,26 @@ jobs:
 
       - name: Plan Terraform (test)
         id: terraform_plan
+        env:
+          TARGET_MODE: ${{ inputs.environment }}
         shell: bash
         run: |
           set -euo pipefail
+          args=()
+          case "$TARGET_MODE" in
+            test) ;;
+            test-destroy) args+=(-destroy); echo '[INFO] TEST destroy plan only' ;;
+            *) exit 1 ;;
+          esac
           bash scripts/gha/private_terraform.sh test plan \
             terraform -chdir=environments/test plan -input=false \
-            -var-file="terraform.tfvars.example" \
+            "${args[@]}" -var-file="terraform.tfvars.example" \
             -out=tfplan
+
+      - name: Verify TEST destroy-only plan scope
+        if: inputs.environment == 'test-destroy'
+        shell: bash
+        run: python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan
 
       - name: Report Terraform plan actions (test)
         shell: bash
@@ -554,7 +573,8 @@ jobs:
     if: >-
       vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true' &&
       github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.environment == 'test' && inputs.apply
+      ((github.event_name == 'workflow_dispatch' && inputs.environment == 'test' && inputs.apply) ||
+       (github.event_name == 'workflow_dispatch' && inputs.environment == 'test-destroy' && inputs.apply && vars.TERRAFORM_TEST_DESTROY_ENABLED == 'true'))
     runs-on: ubuntu-latest
     environment: test
     concurrency:
@@ -631,6 +651,17 @@ jobs:
             -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="region=eu-west-1"
 
+      - name: Verify exact TEST destruction approval
+        if: inputs.environment == 'test-destroy'
+        env:
+          TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
+          DESTROY_ENABLED: ${{ vars.TERRAFORM_TEST_DESTROY_ENABLED }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$DESTROY_ENABLED" = 'true'
+          python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan --require-approval
+
       - name: Enforce ownership on saved plan (test)
         env:
           TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
@@ -655,14 +686,295 @@ jobs:
         run: |
           bash scripts/gha/test_diagnostics.sh apply terraform -chdir=environments/test apply -input=false tfplan
 
+      - name: Verify TEST state is empty after destroy
+        if: inputs.environment == 'test-destroy'
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=environments/test state list > "$RUNNER_TEMP/test-destroy-state.txt" 2> "$RUNNER_TEMP/test-destroy-state.err"
+          test ! -s "$RUNNER_TEMP/test-destroy-state.txt" || { echo '::error::TEST state is not empty; reconcile before retry.'; exit 1; }
+          echo '[PASS] TEST Terraform state contains no resource addresses'
+          echo '## TEST destroy: Terraform state empty' >> "$GITHUB_STEP_SUMMARY"
+
   validate-test:
     name: Post-deployment TEST validation
     needs: apply-test
-    if: needs.apply-test.result == 'success'
+    if: needs.apply-test.result == 'success' && inputs.environment == 'test'
     permissions:
       contents: read
       id-token: write
     uses: $/.github/workflows/test-validation.yml
+
+  plan-test-cleanup:
+    name: Destroy Plan TEST (after validation)
+    outputs:
+      plan_key: ${{ steps.store_plan.outputs.plan_key }}
+      plan_sha: ${{ steps.store_plan.outputs.plan_sha }}
+      plan_version: ${{ steps.store_plan.outputs.plan_version }}
+      plan_bucket: ${{ steps.store_plan.outputs.plan_bucket }}
+      commit_sha: ${{ steps.store_plan.outputs.commit_sha }}
+      run_id: ${{ steps.store_plan.outputs.run_id }}
+      run_attempt: ${{ steps.store_plan.outputs.run_attempt }}
+      environment: ${{ steps.store_plan.outputs.environment }}
+    needs: validate-test
+    if: >-
+      needs.validate-test.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.environment == 'test' && inputs.apply && inputs.auto_destroy &&
+      vars.TERRAFORM_TEST_DESTROY_ENABLED == 'true' &&
+      vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: test-plan
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+
+      - name: Require plan role and state bucket
+        env:
+          PLAN_ROLE: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PLAN_ROLE" = "arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-plan"
+          test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
+          test "$GITHUB_RUN_ATTEMPT" = "1" || { echo 'TEST reruns are forbidden; dispatch a new run.' >&2; exit 1; }
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_PLAN_ROLE_ARN }}
+          aws-region: eu-west-1
+          role-session-name: terraform-test-plan
+          allowed-account-ids: '326553917564'
+
+      - name: Verify AWS identity (test plan)
+        run: python3 scripts/gha/verify_aws_identity.py test plan
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialize Terraform (test)
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=environments/test init -input=false \
+            -lockfile=readonly \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="region=eu-west-1"
+
+      - name: Validate Terraform (test)
+        run: terraform -chdir=environments/test validate
+
+      - name: Generate TEST destroy plan
+        id: terraform_plan
+        env:
+          TARGET_MODE: test-destroy
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          case "$TARGET_MODE" in
+            test) ;;
+            test-destroy) args+=(-destroy); echo '[INFO] TEST destroy plan only' ;;
+            *) exit 1 ;;
+          esac
+          bash scripts/gha/private_terraform.sh test plan \
+            terraform -chdir=environments/test plan -input=false \
+            "${args[@]}" -var-file="terraform.tfvars.example" \
+            -out=tfplan
+
+      - name: Verify TEST destroy-only plan scope
+        shell: bash
+        run: python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan
+
+      - name: Report Terraform plan actions (test)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Terraform TEST plan action counts"
+          summary="$(terraform -chdir=environments/test show -json tfplan 2> "$RUNNER_TEMP/test-show.err" | python3 scripts/gha/summarize_plan.py)"
+          printf '[PASS] Terraform TEST plan analyzed.\n%s\n' "$summary"
+          printf '## TEST cleanup destroy plan\n%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "::endgroup::"
+      - name: Store failed plan diagnostic privately (test)
+        if: failure() && steps.terraform_plan.outcome == 'failure' && vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
+          key="cloud5/ci-plans/v1/test/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/cleanup/diagnostics/plan.log"
+          version="$(aws s3api put-object --bucket "$STATE_BUCKET" --key "$key" --body "$RUNNER_TEMP/terraform-test-plan.log" --server-side-encryption AES256 --if-none-match '*' --expected-bucket-owner 326553917564 --query VersionId --output text 2>/dev/null)"
+          test -n "$version"
+          test "$version" != "None"
+          test "$version" != "null"
+          printf 'Private diagnostic S3 key: %s; version: %s\n' "$key" "$version"
+      - name: Store encrypted plan privately (test)
+        id: store_plan
+        if: vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="cloud5/ci-plans/v1/test/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/cleanup/tfplan"
+          sha="$(sha256sum environments/test/tfplan | cut -d ' ' -f 1)"
+          version="$(aws s3api put-object --bucket "$STATE_BUCKET" --key "$key" --body environments/test/tfplan --server-side-encryption AES256 --if-none-match '*' --expected-bucket-owner 326553917564 --query VersionId --output text)"
+          test -n "$version"
+          test "$version" != "None"
+          test "$version" != "null"
+          [[ "$version" =~ ^[A-Za-z0-9._+=/-]+$ && ${#version} -le 1024 ]]
+          printf 'plan_key=%s\nplan_sha=%s\nplan_version=%s\nplan_bucket=%s\n' "$key" "$sha" "$version" "$STATE_BUCKET" >> "$GITHUB_OUTPUT"
+          printf 'commit_sha=%s\nrun_id=%s\nrun_attempt=%s\nenvironment=test\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf '### TEST cleanup plan metadata\n\n- Environment: `test`\n- Commit SHA: `%s`\n- Run ID: `%s`\n- Run attempt: `%s`\n- Plan SHA-256: `%s`\n- S3 object key: `%s`\n- S3 version ID: `%s`\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
+
+  apply-test-cleanup:
+    name: Controlled Destroy TEST (approved plan)
+    needs: plan-test-cleanup
+    if: >-
+      needs.plan-test-cleanup.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.environment == 'test' && inputs.apply && inputs.auto_destroy &&
+      vars.TERRAFORM_TEST_DESTROY_ENABLED == 'true' &&
+      vars.TERRAFORM_TEST_S3_PLAN_HANDOFF_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: test
+    env:
+      TEST_DIAGNOSTIC_PHASE: cleanup
+    concurrency:
+      group: terraform-state-test-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+
+      - name: Require apply role and state bucket
+        env:
+          APPLY_ROLE: ${{ vars.AWS_TERRAFORM_TEST_APPLY_ROLE_ARN }}
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$APPLY_ROLE" = "arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-apply"
+          test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
+          test "$GITHUB_RUN_ATTEMPT" = "1" || { echo 'TEST reruns are forbidden; dispatch a new run.' >&2; exit 1; }
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_APPLY_ROLE_ARN }}
+          aws-region: eu-west-1
+          role-session-name: terraform-test-apply
+          allowed-account-ids: '326553917564'
+
+      - name: Verify AWS identity (test apply)
+        run: python3 scripts/gha/verify_aws_identity.py test apply
+
+      - name: Verify private TEST diagnostic storage
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: bash scripts/gha/test_diagnostics.sh preflight
+
+      - name: Download and verify plan version (test)
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+          PLAN_BUCKET: ${{ needs.plan-test-cleanup.outputs.plan_bucket }}
+          PLAN_KEY: ${{ needs.plan-test-cleanup.outputs.plan_key }}
+          PLAN_VERSION: ${{ needs.plan-test-cleanup.outputs.plan_version }}
+          PLAN_SHA: ${{ needs.plan-test-cleanup.outputs.plan_sha }}
+          PLAN_COMMIT: ${{ needs.plan-test-cleanup.outputs.commit_sha }}
+          PLAN_RUN_ID: ${{ needs.plan-test-cleanup.outputs.run_id }}
+          PLAN_RUN_ATTEMPT: ${{ needs.plan-test-cleanup.outputs.run_attempt }}
+          PLAN_ENVIRONMENT: ${{ needs.plan-test-cleanup.outputs.environment }}
+          TARGET_ENV: test
+          PLAN_PURPOSE: cleanup
+        shell: bash
+        run: bash scripts/gha/verify_plan_handoff.sh
+
+      - name: Initialize Terraform (test)
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=environments/test init -input=false \
+            -lockfile=readonly \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="region=eu-west-1"
+
+      - name: Verify exact TEST destruction approval
+        env:
+          TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
+          DESTROY_ENABLED: ${{ vars.TERRAFORM_TEST_DESTROY_ENABLED }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$DESTROY_ENABLED" = 'true'
+          python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan --require-approval
+
+      - name: Enforce ownership on saved plan (test)
+        env:
+          TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          bash scripts/gha/test_diagnostics.sh gate python3 scripts/gha/check_plan_ownership.py --environment test --plan environments/test/tfplan
+
+      - name: Verify final saved plan hash (test)
+        env:
+          PLAN_SHA: ${{ needs.plan-test-cleanup.outputs.plan_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$PLAN_SHA" environments/test/tfplan | sha256sum --check --status
+
+      - name: Apply approved TEST destroy plan
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          bash scripts/gha/test_diagnostics.sh apply terraform -chdir=environments/test apply -input=false tfplan
+
+      - name: Verify TEST state is empty after destroy
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=environments/test state list > "$RUNNER_TEMP/test-destroy-state.txt" 2> "$RUNNER_TEMP/test-destroy-state.err"
+          test ! -s "$RUNNER_TEMP/test-destroy-state.txt" || { echo '::error::TEST state is not empty; reconcile before retry.'; exit 1; }
+          echo '[PASS] TEST Terraform state contains no resource addresses'
+          echo '## TEST destroy: Terraform state empty' >> "$GITHUB_STEP_SUMMARY"
 
   plan-prod:
     name: Plan PROD

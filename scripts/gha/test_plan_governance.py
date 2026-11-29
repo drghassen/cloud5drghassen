@@ -130,14 +130,14 @@ class WorkflowContractTest(unittest.TestCase):
         for field in ("commit_sha", "run_id", "run_attempt", "environment"):
             self.assertIn(f"needs.plan-dev.outputs.{field}", text)
         for env in ("dev", "test", "prod"):
-            self.assertEqual(text.count(f"vars.TERRAFORM_{env.upper()}_S3_PLAN_HANDOFF_ENABLED == 'true'"), 3)
+            self.assertEqual(text.count(f"vars.TERRAFORM_{env.upper()}_S3_PLAN_HANDOFF_ENABLED == 'true'"), 7 if env == "test" else 3)
             self.assertIn(f"github.event_name == 'workflow_dispatch' && inputs.environment == '{env}' && inputs.apply", text)
             self.assertIn(f'bash scripts/gha/private_terraform.sh {env} plan', text)
             self.assertIn(f'terraform -chdir=environments/{env} plan -input=false', text)
             self.assertIn(f'name: Report Terraform plan actions ({env})', text)
             self.assertIn(f'cloud5/ci-plans/v1/{env}/${{GITHUB_RUN_ID}}/${{GITHUB_RUN_ATTEMPT}}/tfplan', text)
             self.assertIn(f'cloud5/ci-plans/v1/{env}/${{GITHUB_RUN_ID}}/${{GITHUB_RUN_ATTEMPT}}/diagnostics/plan.log', text)
-        self.assertEqual(text.count("bash scripts/gha/verify_plan_handoff.sh"), 3)
+        self.assertEqual(text.count("bash scripts/gha/verify_plan_handoff.sh"), 4)
         for env in ("dev", "test", "prod"):
             job = text.split(f"  plan-{env}:", 1)[1].split(f"  apply-{env}:", 1)[0]
             condition = job.split("    if: >-", 1)[1].split("    runs-on:", 1)[0]
