@@ -54,6 +54,10 @@ def check_phase(plan, original, phase):
         if kind != old_kind:
             raise ValueError('resource type changed')
         if phase == 1:
+            if kind == 'aws_db_instance':
+                # RDS advances this restore timestamp during normal backups.
+                before = {k: v for k, v in before.items() if k != 'latest_restorable_time'}
+                old = {k: v for k, v in old.items() if k != 'latest_restorable_time'}
             if before != old:
                 raise ValueError('resource attributes changed since review')
         else:

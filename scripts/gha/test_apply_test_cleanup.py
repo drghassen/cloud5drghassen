@@ -1,3 +1,4 @@
+import copy
 import unittest
 from unittest.mock import patch
 from apply_test_cleanup import EIP, check_phase, deleted
@@ -38,3 +39,54 @@ class TwoPhaseCleanupTests(unittest.TestCase):
         r['change']['importing'] = {'id': 'x'}
         with self.assertRaises(ValueError):
             deleted({'resource_changes': [r]})
+
+
+class RdsRefreshCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.db_address = 'module.database.aws_db_instance.this'
+        self.before = {
+            'id': 'db-1', 'arn': 'arn:aws:rds:eu-west-1:326553917564:db:cloud5-infra-test-postgres',
+            'tags_all': {'Environment': 'test', 'Owner': 'drghassen'},
+            'latest_restorable_time': '2026-11-29T17:58:21Z',
+            'deletion_protection': False, 'skip_final_snapshot': True,
+            'delete_automated_backups': True,
+        }
+        self.original = {EIP: ('aws_eip', {}), self.db_address: ('aws_db_instance', self.before)}
+        self.scope = patch('apply_test_cleanup.EXPECTED', frozenset(self.original))
+        self.scope.start()
+        self.addCleanup(self.scope.stop)
+
+    def test_rds_latest_restorable_time_can_refresh_without_mutating_inputs(self):
+        fresh = {**self.before, 'latest_restorable_time': '2026-11-29T18:01:27Z'}
+        plan = {'resource_changes': [row(self.db_address, 'aws_db_instance', fresh)]}
+        saved_plan, saved_original = copy.deepcopy(plan), copy.deepcopy(self.original)
+        self.assertEqual(check_phase(plan, self.original, 1), {self.db_address})
+        self.assertEqual(plan, saved_plan)
+        self.assertEqual(self.original, saved_original)
+
+    def test_rds_other_attribute_changes_are_still_rejected(self):
+        fresh = {**self.before, 'latest_restorable_time': '2026-11-29T18:01:27Z'}
+        changes = {
+            'id': 'db-2', 'arn': self.before['arn'] + '-other',
+            'tags_all': {'Environment': 'prod', 'Owner': 'drghassen'},
+            'deletion_protection': True, 'skip_final_snapshot': False,
+            'delete_automated_backups': False, 'unexpected_attribute': 'new',
+        }
+        for key, value in changes.items():
+            with self.subTest(attribute=key), self.assertRaisesRegex(ValueError, 'resource attributes changed'):
+                check_phase({'resource_changes': [row(self.db_address, 'aws_db_instance', {**fresh, key: value})]}, self.original, 1)
+        del fresh['id']
+        with self.assertRaisesRegex(ValueError, 'resource attributes changed'):
+            check_phase({'resource_changes': [row(self.db_address, 'aws_db_instance', fresh)]}, self.original, 1)
+
+    def test_latest_restorable_time_is_not_ignored_for_other_types(self):
+        fresh = {**self.before, 'latest_restorable_time': '2026-11-29T18:01:27Z'}
+        for kind in ('aws_nat_gateway', 'aws_rds_cluster'):
+            original = {**self.original, self.db_address: (kind, self.before)}
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, 'resource attributes changed'):
+                check_phase({'resource_changes': [row(self.db_address, kind, fresh)]}, original, 1)
+
+    def test_resource_type_change_is_still_rejected(self):
+        plan = {'resource_changes': [row(self.db_address, 'aws_rds_cluster', self.before)]}
+        with self.assertRaisesRegex(ValueError, 'resource type changed'):
+            check_phase(plan, self.original, 1)
