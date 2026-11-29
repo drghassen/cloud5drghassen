@@ -30,6 +30,8 @@ class WorkflowContractTest(unittest.TestCase):
         for path in self.workflows.glob("*.yml"):
             text = path.read_text(encoding="utf-8")
             for reference in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)", text):
+                if path == self.terraform_yml and reference == "./.github/workflows/test-validation.yml":
+                    continue  # Same-commit local reusable workflow; external actions remain pinned.
                 self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$", f"{path}: {reference}")
             blocks = re.findall(r"uses: aws-actions/configure-aws-credentials@[^\n]+\n\s+with:\n((?:[ \t]+[^\n]+\n)+)", text)
             self.assertEqual(len(blocks), text.count("uses: aws-actions/configure-aws-credentials@"))
@@ -46,7 +48,7 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_single_workflow_file_matches_spec_layout(self) -> None:
         files = sorted(p.name for p in self.workflows.glob("*.y*ml"))
-        self.assertEqual(files, ["s3-security-validation.yml", "terraform.yml"])
+        self.assertEqual(files, ["s3-security-validation.yml", "terraform.yml", "test-validation.yml"])
 
     def test_security_controls_remain_explicit(self) -> None:
         text = self.read_workflow()

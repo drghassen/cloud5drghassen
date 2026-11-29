@@ -11,7 +11,7 @@ echo "=== Terraform formatting ==="
 terraform fmt -check -recursive
 
 echo "=== Terraform root validation ==="
-for d in bootstrap bootstrap/kms-test-alerts bootstrap/github-terraform-dev-plan bootstrap/github-terraform-dev-apply bootstrap/github-terraform-test-prod-plan bootstrap/github-terraform-test-prod-apply environments/dev environments/test environments/prod; do
+for d in bootstrap bootstrap/kms-test-alerts bootstrap/github-terraform-dev-plan bootstrap/github-terraform-dev-apply bootstrap/github-terraform-test-prod-plan bootstrap/github-terraform-test-prod-apply bootstrap/github-terraform-test-validation environments/dev environments/test environments/prod; do
   terraform -chdir="$d" init -backend=false -input=false
   terraform -chdir="$d" validate
 done
@@ -19,6 +19,7 @@ done
 echo "=== Terraform module tests ==="
 terraform -chdir=bootstrap test
 terraform -chdir=bootstrap/kms-test-alerts test
+terraform -chdir=bootstrap/github-terraform-test-validation test
 terraform -chdir=environments/test test -filter=observability.tftest.hcl
 for m in modules/network modules/security modules/load-balancer modules/compute modules/database modules/storage modules/github-terraform-plan modules/github-terraform-apply modules/github-terraform-extensions modules/notifications modules/monitoring; do
   terraform -chdir="$m" init -backend=false -input=false
