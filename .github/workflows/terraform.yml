@@ -983,6 +983,10 @@ jobs:
       plan_sha: ${{ steps.store_plan.outputs.plan_sha }}
       plan_version: ${{ steps.store_plan.outputs.plan_version }}
       plan_bucket: ${{ steps.store_plan.outputs.plan_bucket }}
+      commit_sha: ${{ steps.store_plan.outputs.commit_sha }}
+      run_id: ${{ steps.store_plan.outputs.run_id }}
+      run_attempt: ${{ steps.store_plan.outputs.run_attempt }}
+      environment: ${{ steps.store_plan.outputs.environment }}
     needs:
       - security-scans
       - terraform-lint
@@ -1018,6 +1022,7 @@ jobs:
           set -euo pipefail
           test "$PLAN_ROLE" = "arn:aws:iam::326553917564:role/cloud5-infra-prod-github-terraform-plan"
           test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
+          test "$GITHUB_RUN_ATTEMPT" = "1"
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
@@ -1039,7 +1044,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform -chdir=environments/prod init -input=false \
+          terraform -chdir=environments/prod init -input=false -lockfile=readonly \
             -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="region=eu-west-1"
 
@@ -1094,6 +1099,7 @@ jobs:
           test "$version" != "None"
           test "$version" != "null"
           printf 'plan_key=%s\nplan_sha=%s\nplan_version=%s\nplan_bucket=%s\n' "$key" "$sha" "$version" "$STATE_BUCKET" >> "$GITHUB_OUTPUT"
+          printf 'commit_sha=%s\nrun_id=%s\nrun_attempt=%s\nenvironment=prod\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'PROD plan SHA-256: `%s`\n\nS3 key: `%s`\n\nVersion: `%s`\n' "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
 
   apply-prod:
@@ -1115,12 +1121,6 @@ jobs:
       id-token: write
 
     steps:
-      - name: Require private Apply diagnostics (prod)
-        shell: bash
-        run: |
-          echo "[BLOCKED] PROD Apply is blocked until confidential diagnostic retention is implemented." >&2
-          exit 1
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1141,6 +1141,7 @@ jobs:
           set -euo pipefail
           test "$APPLY_ROLE" = "arn:aws:iam::326553917564:role/cloud5-infra-prod-github-terraform-apply"
           test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
+          test "$GITHUB_RUN_ATTEMPT" = "1"
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
@@ -1153,6 +1154,12 @@ jobs:
       - name: Verify AWS identity (prod apply)
         run: python3 scripts/gha/verify_aws_identity.py prod apply
 
+      - name: Verify private PROD diagnostic storage
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: bash scripts/gha/prod_diagnostics.sh preflight
+
       - name: Download and verify plan version (prod)
         env:
           STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
@@ -1160,8 +1167,10 @@ jobs:
           PLAN_KEY: ${{ needs.plan-prod.outputs.plan_key }}
           PLAN_VERSION: ${{ needs.plan-prod.outputs.plan_version }}
           PLAN_SHA: ${{ needs.plan-prod.outputs.plan_sha }}
-          APPROVED_SHA: ${{ vars.TERRAFORM_APPROVED_PLAN_SHA256 }}
-          APPROVED_COMMIT: ${{ vars.TERRAFORM_APPROVED_COMMIT_SHA }}
+          PLAN_COMMIT: ${{ needs.plan-prod.outputs.commit_sha }}
+          PLAN_RUN_ID: ${{ needs.plan-prod.outputs.run_id }}
+          PLAN_RUN_ATTEMPT: ${{ needs.plan-prod.outputs.run_attempt }}
+          PLAN_ENVIRONMENT: ${{ needs.plan-prod.outputs.environment }}
           TARGET_ENV: prod
         shell: bash
         run: bash scripts/gha/verify_plan_handoff.sh
@@ -1172,20 +1181,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform -chdir=environments/prod init -input=false \
+          terraform -chdir=environments/prod init -input=false -lockfile=readonly \
             -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="region=eu-west-1"
 
       - name: Enforce ownership on saved plan (prod)
         env:
           TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
         shell: bash
         run: |
-          bash scripts/gha/private_terraform.sh prod ownership \
+          bash scripts/gha/prod_diagnostics.sh gate \
             python3 scripts/gha/check_plan_ownership.py --environment prod --plan environments/prod/tfplan
 
-      - name: Apply Terraform plan (prod)
+      - name: Verify final saved plan hash (prod)
+        env:
+          PLAN_SHA: ${{ needs.plan-prod.outputs.plan_sha }}
         shell: bash
         run: |
-          bash scripts/gha/private_terraform.sh prod apply \
+          set -euo pipefail
+          [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$PLAN_SHA" environments/prod/tfplan | sha256sum --check --status
+
+      - name: Apply Terraform plan (prod)
+        env:
+          STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+        shell: bash
+        run: |
+          bash scripts/gha/prod_diagnostics.sh apply \
             terraform -chdir=environments/prod apply -input=false tfplan

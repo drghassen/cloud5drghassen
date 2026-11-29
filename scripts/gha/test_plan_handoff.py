@@ -73,8 +73,7 @@ printf fixture > "${11}"
         for name in ("test", "prod"):
             (self.cwd / "environments" / name).mkdir()
             values = {"TARGET_ENV": name, "PLAN_KEY": f"cloud5/ci-plans/v1/{name}/123/1/tfplan"}
-            if name == "test":
-                values["PLAN_ENVIRONMENT"] = "test"
+            values["PLAN_ENVIRONMENT"] = name
             with self.subTest(environment=name):
                 result = self.run_check(values)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -118,19 +117,42 @@ printf fixture > "${11}"
         self.assertIn("Replace (delete then create): 1", result.stdout)
         self.assertNotIn("secret", result.stdout)
 
-    def test_prod_still_requires_manual_approval(self):
-        for name in ("prod",):
-            (self.cwd / "environments" / name).mkdir()
-            values = {"TARGET_ENV": name, "PLAN_KEY": f"cloud5/ci-plans/v1/{name}/123/1/tfplan"}
-            for remove, overrides in [("APPROVED_SHA", {}), ("APPROVED_COMMIT", {}),
-                                      (None, {"APPROVED_SHA": "b" * 64}),
-                                      (None, {"APPROVED_COMMIT": "b" * 40})]:
-                with self.subTest(environment=name, remove=remove, overrides=overrides):
-                    marker = self.cwd / "called"
-                    marker.unlink(missing_ok=True)
-                    self.assertNotEqual(self.run_check({**values, **overrides}, remove=remove).returncode, 0)
-                    self.assertFalse(marker.exists())
-            self.assertEqual(self.run_check(values).returncode, 0)
+    def test_prod_same_run_handoff_fail_closed(self):
+        (self.cwd / "environments/prod").mkdir()
+        base = {
+            "TARGET_ENV": "prod",
+            "PLAN_KEY": "cloud5/ci-plans/v1/prod/123/1/tfplan",
+            "PLAN_ENVIRONMENT": "prod",
+        }
+        self.assertEqual(self.run_check(
+            base, remove=("APPROVED_SHA", "APPROVED_COMMIT")
+        ).returncode, 0)
+
+        for key, value in {
+            "PLAN_COMMIT": "b" * 40,
+            "PLAN_RUN_ID": "124",
+            "PLAN_RUN_ATTEMPT": "2",
+            "PLAN_ENVIRONMENT": "test",
+            "PLAN_VERSION": "invalid version",
+            "PLAN_KEY": "cloud5/ci-plans/v1/test/123/1/tfplan",
+            "GITHUB_RUN_ATTEMPT": "2",
+        }.items():
+            (self.cwd / "called").unlink(missing_ok=True)
+            with self.subTest(key=key):
+                self.assertNotEqual(
+                    self.run_check({**base, key: value}).returncode, 0
+                )
+                self.assertFalse((self.cwd / "called").exists())
+
+        for key in ("PLAN_COMMIT", "PLAN_RUN_ID",
+                    "PLAN_RUN_ATTEMPT", "PLAN_ENVIRONMENT", "PLAN_VERSION"):
+            (self.cwd / "called").unlink(missing_ok=True)
+            self.assertNotEqual(self.run_check(base, remove=key).returncode, 0)
+            self.assertFalse((self.cwd / "called").exists())
+
+        self.assertNotEqual(
+            self.run_check({**base, "PLAN_SHA": "c" * 64}).returncode, 0
+        )
 
     def test_test_automatic_handoff_and_mismatch_fail_closed(self):
         (self.cwd / "environments/test").mkdir()

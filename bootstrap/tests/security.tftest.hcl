@@ -47,13 +47,13 @@ run "bucket_security" {
       aws_s3_bucket_public_access_block.state.block_public_acls && aws_s3_bucket_public_access_block.state.block_public_policy &&
       aws_s3_bucket_public_access_block.state.ignore_public_acls && aws_s3_bucket_public_access_block.state.restrict_public_buckets &&
       aws_s3_bucket.state.force_destroy == false &&
-      length(aws_s3_bucket_lifecycle_configuration.state.rule) == 4 &&
+      length(aws_s3_bucket_lifecycle_configuration.state.rule) == 5 &&
       length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-dev-ci-diagnostics" && rule.filter[0].prefix == "cloud5/ci-diagnostics/v1/dev/" && rule.expiration[0].days == 7 && rule.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1 &&
       length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-ci-plan-versions" && rule.filter[0].prefix == "cloud5/ci-plans/v1/" && rule.expiration[0].days == 7 && rule.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1 &&
       length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-old-state-versions" && rule.filter[0].prefix == "" && rule.expiration[0].expired_object_delete_marker && rule.noncurrent_version_expiration[0].noncurrent_days == 90]) == 1 &&
       length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-test-ci-diagnostics" && rule.filter[0].prefix == "cloud5/ci-diagnostics/v1/test/" && rule.expiration[0].days == 7 && rule.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1 &&
-      length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-prod-ci-diagnostics"]) == 0
+      length([for rule in aws_s3_bucket_lifecycle_configuration.state.rule : rule if rule.id == "expire-prod-ci-diagnostics" && rule.filter[0].prefix == "cloud5/ci-diagnostics/v1/prod/" && rule.expiration[0].days == 7 && rule.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1
     )
-    error_message = "Versioning, public access blocking and the four intended lifecycle rules must be preserved."
+    error_message = "Versioning, public access blocking and the five intended lifecycle rules must be preserved."
   }
 }

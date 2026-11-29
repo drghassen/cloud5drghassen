@@ -114,8 +114,11 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertLess(dev.index("check_plan_ownership.py"), dev.index("terraform -chdir=environments/dev apply"))
         for env in ("prod",):
             job = text.split(f"  apply-{env}:", 1)[1].split("\n  plan-", 1)[0]
-            self.assertIn("vars.TERRAFORM_APPROVED_PLAN_SHA256", job)
-            self.assertIn("vars.TERRAFORM_APPROVED_COMMIT_SHA", job)
+            self.assertNotIn("TERRAFORM_APPROVED_PLAN_SHA256", job)
+            self.assertNotIn("TERRAFORM_APPROVED_COMMIT_SHA", job)
+            self.assertIn("environment: prod", job)
+            for field in ("commit_sha", "run_id", "run_attempt", "environment"):
+                self.assertIn(f"needs.plan-prod.outputs.{field}", job)
             self.assertIn("TERRAFORM_DESTRUCTION_APPROVAL", job)
         self.assertNotIn("actions/upload-artifact", text)
 
@@ -125,8 +128,8 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn("actions/download-artifact", text)
         self.assertNotIn("plan.txt", text)
         self.assertNotIn("TERRAFORM_S3_PLAN_HANDOFF_ENABLED", text)
-        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_PLAN_SHA256"), 1)
-        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_COMMIT_SHA"), 1)
+        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_PLAN_SHA256"), 0)
+        self.assertEqual(text.count("vars.TERRAFORM_APPROVED_COMMIT_SHA"), 0)
         for field in ("commit_sha", "run_id", "run_attempt", "environment"):
             self.assertIn(f"needs.plan-dev.outputs.{field}", text)
         for env in ("dev", "test", "prod"):
@@ -172,8 +175,15 @@ class WorkflowContractTest(unittest.TestCase):
                 self.assertLess(job.index("Verify final saved plan hash (test)"), job.index(apply))
                 self.assertNotIn("TERRAFORM_APPROVED_PLAN_SHA256", job)
             else:
-                self.assertLess(job.index("Require private Apply diagnostics"), job.index("Configure AWS credentials (OIDC)"))
-                self.assertIn("Apply is blocked until confidential diagnostic retention is implemented.", job)
+                preflight = "bash scripts/gha/prod_diagnostics.sh preflight"
+                self.assertNotIn("PROD Apply is blocked", job)
+                self.assertIn(preflight, job)
+                self.assertLess(job.index("Configure AWS credentials (OIDC)"), job.index(preflight))
+                self.assertLess(job.index(preflight), job.index(gate))
+                self.assertLess(job.index(gate), job.index("Verify final saved plan hash (prod)"))
+                self.assertLess(job.index("Verify final saved plan hash (prod)"), job.index(apply))
+                self.assertIn("bash scripts/gha/prod_diagnostics.sh gate", job)
+                self.assertIn("bash scripts/gha/prod_diagnostics.sh apply", job)
 
     def test_test_automatic_handoff_is_dispatch_and_flag_guarded(self) -> None:
         text = self.read_workflow()
