@@ -51,3 +51,18 @@ bucket (including versions and delete markers), and authorized data disposal
 before approval. Post-cleanup state verification does not prove AWS has no
 orphan resources; inventory AWS separately. A failed or cancelled cleanup
 requires reconciliation; never automatically retry a partially applied plan.
+
+## Two-phase post-validation cleanup
+
+The environment approval authorizes the reviewed complete deletion scope,
+not the execution bytes of the later two phase plans. The original saved plan
+is verified again. Phase 1 targets the reviewed resources other than the NAT
+EIP and refuses any changed resource attributes or unexpected actions. Phase 2
+requires the EIP to be the sole remaining managed resource, creates a refreshed
+plan, and verifies the same allocation, tags and absence of association. Both
+phase plans must pass the ownership gate and their own SHA256 checks before
+apply. Any failure stops the job and requires reconciliation. All phase command
+output goes to private diagnostics. No IAM broadening and no automatic retry.
+Terraform targeting is an exceptional workaround for the provider's stale
+EIP association behavior; scope mismatch must fail closed. The independent
+test-destroy mode is unchanged.

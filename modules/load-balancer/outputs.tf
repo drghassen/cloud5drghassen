@@ -21,6 +21,11 @@ output "alb_zone_id" {
 output "target_group_arn" {
   description = "ARN of the web target group."
   value       = aws_lb_target_group.web.arn
+
+  depends_on = [
+    aws_lb_listener.http,
+    aws_lb_listener.https
+  ]
 }
 
 output "http_listener_arn" {

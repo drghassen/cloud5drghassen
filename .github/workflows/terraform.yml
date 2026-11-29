@@ -843,7 +843,7 @@ jobs:
           [[ "$version" =~ ^[A-Za-z0-9._+=/-]+$ && ${#version} -le 1024 ]]
           printf 'plan_key=%s\nplan_sha=%s\nplan_version=%s\nplan_bucket=%s\n' "$key" "$sha" "$version" "$STATE_BUCKET" >> "$GITHUB_OUTPUT"
           printf 'commit_sha=%s\nrun_id=%s\nrun_attempt=%s\nenvironment=test\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          printf '### TEST cleanup plan metadata\n\n- Environment: `test`\n- Commit SHA: `%s`\n- Run ID: `%s`\n- Run attempt: `%s`\n- Plan SHA-256: `%s`\n- S3 object key: `%s`\n- S3 version ID: `%s`\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
+          printf '### TEST cleanup plan metadata\n\nApproval authorizes the reviewed deletion scope in two separately verified phases (all resources except EIP, then refreshed EIP).\n\n- Environment: `test`\n- Commit SHA: `%s`\n- Run ID: `%s`\n- Run attempt: `%s`\n- Plan SHA-256: `%s`\n- S3 object key: `%s`\n- S3 version ID: `%s`\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$sha" "$key" "$version" >> "$GITHUB_STEP_SUMMARY"
 
   apply-test-cleanup:
     name: Controlled Destroy TEST (approved plan)
@@ -959,12 +959,13 @@ jobs:
           [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$PLAN_SHA" environments/test/tfplan | sha256sum --check --status
 
-      - name: Apply approved TEST destroy plan
+      - name: Apply reviewed TEST cleanup in two phases
         env:
           STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+          PLAN_SHA: ${{ needs.plan-test-cleanup.outputs.plan_sha }}
         shell: bash
         run: |
-          bash scripts/gha/test_diagnostics.sh apply terraform -chdir=environments/test apply -input=false tfplan
+          bash scripts/gha/test_diagnostics.sh apply python3 scripts/gha/apply_test_cleanup.py
 
       - name: Verify TEST state is empty after destroy
         shell: bash

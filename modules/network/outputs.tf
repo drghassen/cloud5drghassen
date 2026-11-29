@@ -18,6 +18,12 @@ output "public_subnet_ids" {
 output "private_app_subnet_ids" {
   description = "IDs of private application subnets"
   value       = aws_subnet.private_app[*].id
+
+  depends_on = [
+    aws_route.private_app_internet,
+    aws_route_table_association.private_app,
+    aws_route_table_association.public
+  ]
 }
 
 output "private_db_subnet_ids" {
