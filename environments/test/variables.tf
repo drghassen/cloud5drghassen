@@ -123,7 +123,7 @@ variable "nat_gateway_count" {
 variable "db_backup_retention_period" {
   description = "RDS automated backup retention in days."
   type        = number
-  default     = 7
+  default     = 1
 }
 
 variable "db_multi_az" {

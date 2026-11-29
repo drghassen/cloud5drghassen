@@ -8,6 +8,8 @@ import test_greenfield_network as network
 from test_greenfield_network import item, TAGS, COMMIT, DIGEST
 from test_greenfield_storage import BUCKET, POLICY, resource
 
+TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+
 
 def full_greenfield_fixture():
     plan = network.NetworkOwnershipTest().test_audited_unknown_greenfield_links(build_only=True)
@@ -23,7 +25,7 @@ def full_greenfield_fixture():
     }
     for kind, values in configs.items():
         changes.append(resource(kind, {"bucket": BUCKET, **values}))
-    changes.append(item("module.security.aws_iam_role.web_instance", "aws_iam_role", {"name": "cloud5-infra-test-web-instance-role", "tags_all": dict(TAGS)}))
+    changes.append(item("module.security.aws_iam_role.web_instance", "aws_iam_role", {"name": "cloud5-infra-test-web-instance-role", "assume_role_policy": json.dumps(TRUST), "tags_all": dict(TAGS)}))
     changes.append(item("module.security.aws_iam_role_policy_attachment.systems_manager", "aws_iam_role_policy_attachment", {"role": "cloud5-infra-test-web-instance-role", "policy_arn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"}))
     remaining = [
         ("module.network.aws_default_security_group.this", "aws_default_security_group"),
@@ -34,7 +36,6 @@ def full_greenfield_fixture():
         ("module.security.aws_vpc_security_group_ingress_rule.web_from_alb", "aws_vpc_security_group_ingress_rule"),
         ("module.security.aws_vpc_security_group_egress_rule.alb_to_web", "aws_vpc_security_group_egress_rule"),
         ("module.security.aws_vpc_security_group_egress_rule.web_https", "aws_vpc_security_group_egress_rule"),
-        ("module.security.aws_iam_instance_profile.web_instance", "aws_iam_instance_profile"),
         ("module.load_balancer.aws_lb.this", "aws_lb"),
         ("module.load_balancer.aws_lb_target_group.web", "aws_lb_target_group"),
         ("module.load_balancer.aws_lb_listener.http", "aws_lb_listener"),
@@ -46,6 +47,7 @@ def full_greenfield_fixture():
         ("aws_vpc_security_group_egress_rule.web_to_database", "aws_vpc_security_group_egress_rule"),
     ]
     changes.extend(item(address, kind, {"tags_all": dict(TAGS)}) for address, kind in remaining)
+    changes.append(item("module.security.aws_iam_instance_profile.web_instance", "aws_iam_instance_profile", {"name": "cloud5-infra-test-web-instance-profile", "role": "cloud5-infra-test-web-instance-role", "tags_all": dict(TAGS)}))
     changes.append(item("module.compute.aws_autoscaling_group.web", "aws_autoscaling_group", {"name": "cloud5-infra-test-web-asg", "tag": [{"key": k, "value": v} for k, v in TAGS.items()]}))
     changes.append(item("module.compute.aws_autoscaling_policy.cpu_target", "aws_autoscaling_policy", {"autoscaling_group_name": "cloud5-infra-test-web-asg"}))
     from test_test_observability_ownership import test_alarm, test_topic, TEST
@@ -69,4 +71,15 @@ class IntegratedGreenfieldTest(unittest.TestCase):
             target = next(r for r in bad["resource_changes"] if r["type"] == kind)
             target["change"]["after_unknown"][field] = True
             with self.subTest(kind=kind), self.assertRaises(ValueError):
+                validate_plan(bad, "test", COMMIT, DIGEST)
+
+    def test_rejects_foreign_role_trust_and_profile_relation(self):
+        for address, field, value in (
+            ("module.security.aws_iam_role.web_instance", "assume_role_policy", json.dumps({**TRUST, "Statement": [{**TRUST["Statement"][0], "Principal": {"Service": "lambda.amazonaws.com"}}]})),
+            ("module.security.aws_iam_instance_profile.web_instance", "role", "cloud5-infra-prod-web-instance-role"),
+        ):
+            bad = full_greenfield_fixture()
+            target = next(r for r in bad["resource_changes"] if r["address"] == address)
+            target["change"]["after"][field] = value
+            with self.subTest(address=address, field=field), self.assertRaises(ValueError):
                 validate_plan(bad, "test", COMMIT, DIGEST)

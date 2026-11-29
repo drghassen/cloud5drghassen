@@ -328,15 +328,17 @@ def verify_test_greenfield_network(plan, resource, required):
         parent_specs[f"module.network.aws_route_table.private_app[{i}]"] = ("aws_route_table", f"cloud5-infra-test-private-app-{i + 1}-rt")
         for tier, label in (("public", "public"), ("private_app", "private-app"), ("private_db", "private-db")):
             parent_specs[f"module.network.aws_subnet.{tier}[{i}]"] = ("aws_subnet", f"cloud5-infra-test-{label}-{i + 1}")
+    parent_changes = {}
     for parent_address, (kind, name) in parent_specs.items():
         found = [r for r in plan["resource_changes"] if r.get("address") == parent_address and r.get("type") == kind and r.get("mode") == "managed"]
-        if len(found) != 1 or found[0].get("change", {}).get("actions") != ["create"]:
-            raise ValueError(f"{address}: greenfield parent absent or not a creation")
+        if len(found) != 1 or found[0].get("change", {}).get("actions") not in (["create"], ["no-op"]):
+            raise ValueError(f"{address}: audited parent absent or has unsupported actions")
         change = found[0]["change"]
         after, metadata = change.get("after"), change.get("after_unknown")
         parent_tags = tags(after, kind)
         if not isinstance(metadata, dict) or any(unknown(metadata.get(k)) for k in ("tags", "tags_all")) or parent_tags is None or any(parent_tags.get(k) != v for k, v in {**required, "Name": name}.items()):
-            raise ValueError(f"{address}: greenfield parent ownership not verified")
+            raise ValueError(f"{address}: audited parent ownership not verified")
+        parent_changes[parent_address] = change
     nat_instances = [r for r in plan["resource_changes"] if r.get("mode") == "managed" and r.get("type") == "aws_nat_gateway" and r.get("address", "").startswith("module.network.aws_nat_gateway.this[")]
     if len(nat_instances) != 1 or nat_instances[0].get("address") != "module.network.aws_nat_gateway.this[0]":
         raise ValueError(f"{address}: TEST greenfield NAT topology not verified")
@@ -344,11 +346,31 @@ def verify_test_greenfield_network(plan, resource, required):
     if child.get("actions") != ["create"] or not isinstance(child.get("after"), dict) or not isinstance(child.get("after_unknown"), dict):
         raise ValueError(f"{address}: not an auditable greenfield creation")
     after, metadata = child["after"], child["after_unknown"]
-    expected_fields = ("route_table_id", "subnet_id") if resource["type"] == "aws_route_table_association" else (
-        "route_table_id", "gateway_id" if address.endswith("public_internet") and "private_app_internet" not in address else "nat_gateway_id"
-    )
-    if any(metadata.get(k) is not True or after.get(k) not in (None, "") for k in expected_fields):
-        raise ValueError(f"{address}: greenfield links must be consistently unknown")
+    if resource["type"] == "aws_route_table_association":
+        match = re.fullmatch(r"module\.network\.aws_route_table_association\.(public|private_app|private_db)\[([01])\]", address)
+        if not match:
+            raise ValueError(f"{address}: audited association address invalid")
+        tier, index = match.group(1), int(match.group(2))
+        parent_addresses = (
+            f"module.network.aws_route_table.private_app[{index}]" if tier == "private_app" else f"module.network.aws_route_table.{tier}",
+            f"module.network.aws_subnet.{tier}[{index}]",
+        )
+        expected_fields = ("route_table_id", "subnet_id")
+    elif address == "module.network.aws_route.public_internet":
+        parent_addresses = ("module.network.aws_route_table.public", "module.network.aws_internet_gateway.this")
+        expected_fields = ("route_table_id", "gateway_id")
+    else:
+        index = int(re.fullmatch(r"module\.network\.aws_route\.private_app_internet\[([01])\]", address).group(1))
+        parent_addresses = (f"module.network.aws_route_table.private_app[{index}]", "module.network.aws_nat_gateway.this[0]")
+        expected_fields = ("route_table_id", "nat_gateway_id")
+    for field, parent_address in zip(expected_fields, parent_addresses):
+        parent_change = parent_changes[parent_address]
+        parent_after = parent_change["after"]
+        if metadata.get(field) is True:
+            if after.get(field) not in (None, "") or parent_change.get("actions") != ["create"]:
+                raise ValueError(f"{address}: unknown network link is not tied to a created parent")
+        elif unknown(metadata.get(field)) or not parent_after.get("id") or after.get(field) != parent_after["id"]:
+            raise ValueError(f"{address}: known network link does not match its owned parent")
     if resource["type"] == "aws_route":
         other = "nat_gateway_id" if expected_fields[1] == "gateway_id" else "gateway_id"
         if after.get(other) not in (None, "") or unknown(metadata.get(other)):
@@ -528,6 +550,49 @@ def validate_plan(plan, environment, commit, digest, approval=None):
         if address in STORAGE_CHILDREN:
             verify_storage_child(plan, resource, environment, required, approval, commit, digest)
             continue
+        if address == "module.security.aws_iam_role.web_instance":
+            if resource_type != "aws_iam_role":
+                raise ValueError(f"{address}: invalid instance role type")
+            if "delete" in actions and not approved(approval, environment, commit, digest, address):
+                raise ValueError(f"{address}: deletion or replacement not specifically approved")
+            expected_name = f"cloud5-infra-{environment}-web-instance-role"
+            expected_trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+            sides = (["before"] if "delete" in actions or "create" not in actions else []) + (["after"] if "create" in actions or "update" in actions else [])
+            for side in sides:
+                value = change.get(side)
+                role_tags = tags(value, resource_type)
+                try:
+                    trust = canonical_policy(json.loads(value.get("assume_role_policy", "")))
+                except (AttributeError, TypeError, ValueError):
+                    trust = None
+                if (not isinstance(value, dict) or value.get("name") != expected_name
+                    or trust != canonical_policy(expected_trust) or role_tags is None
+                    or any(role_tags.get(k) != v for k, v in required.items())):
+                    raise ValueError(f"{address}: instance role ownership or trust not verified")
+                if side == "after":
+                    metadata = change.get("after_unknown")
+                    if not isinstance(metadata, dict) or any(unknown(metadata.get(k)) for k in ("name", "assume_role_policy", "tags", "tags_all")):
+                        raise ValueError(f"{address}: instance role security fields unknown")
+            continue
+        if address == "module.security.aws_iam_instance_profile.web_instance":
+            if resource_type != "aws_iam_instance_profile":
+                raise ValueError(f"{address}: invalid instance profile type")
+            if "delete" in actions and not approved(approval, environment, commit, digest, address):
+                raise ValueError(f"{address}: deletion or replacement not specifically approved")
+            expected_name = f"cloud5-infra-{environment}-web-instance-profile"
+            expected_role = f"cloud5-infra-{environment}-web-instance-role"
+            sides = (["before"] if "delete" in actions or "create" not in actions else []) + (["after"] if "create" in actions or "update" in actions else [])
+            for side in sides:
+                value = change.get(side)
+                profile_tags = tags(value, resource_type)
+                if (not isinstance(value, dict) or value.get("name") != expected_name or value.get("role") != expected_role
+                    or profile_tags is None or any(profile_tags.get(k) != v for k, v in required.items())):
+                    raise ValueError(f"{address}: instance profile ownership or role not verified")
+                if side == "after":
+                    metadata = change.get("after_unknown")
+                    if not isinstance(metadata, dict) or any(unknown(metadata.get(k)) for k in ("name", "role", "tags", "tags_all")):
+                        raise ValueError(f"{address}: instance profile security fields unknown")
+            continue
         if address == "module.security.aws_iam_role_policy_attachment.systems_manager":
             if resource_type != "aws_iam_role_policy_attachment":
                 raise ValueError(f"{address}: invalid attachment type")
@@ -547,9 +612,14 @@ def validate_plan(plan, environment, commit, digest, approval=None):
                     if not isinstance(child_unknown, dict) or not isinstance(parent_unknown, dict) or any(unknown(child_unknown.get(k)) for k in ("role", "policy_arn")) or any(unknown(parent_unknown.get(k)) for k in ("name", "tags", "tags_all")):
                         raise ValueError(f"{address}: security fields unknown")
                 parent_tags = tags(parent, "aws_iam_role")
+                try:
+                    parent_trust = canonical_policy(json.loads(parent.get("assume_role_policy", "")))
+                except (AttributeError, TypeError, ValueError):
+                    parent_trust = None
+                expected_trust = canonical_policy({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]})
                 if (not isinstance(child, dict) or not isinstance(parent, dict) or child.get("role") != expected_role
                     or parent.get("name") != expected_role or child.get("policy_arn") != "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-                    or parent_tags is None or any(parent_tags.get(k) != v for k, v in required.items())):
+                    or parent_trust != expected_trust or parent_tags is None or any(parent_tags.get(k) != v for k, v in required.items())):
                     raise ValueError(f"{address}: parent role or policy not verified")
             continue
         if base == "module.compute.aws_autoscaling_policy.cpu_target" and resource_type == "aws_autoscaling_policy":

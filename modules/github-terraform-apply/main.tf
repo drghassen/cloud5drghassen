@@ -31,6 +31,15 @@ locals {
   auto_scaling_policy_arn = "arn:aws:autoscaling:${var.aws_region}:${var.aws_account_id}:scalingPolicy:*:autoScalingGroupName/${var.name_prefix}-web-asg:policyName/${var.name_prefix}-web-cpu-target"
   db_instance_arn         = "arn:aws:rds:${var.aws_region}:${var.aws_account_id}:db:${var.name_prefix}-postgres"
   db_subnet_group_arn     = "arn:aws:rds:${var.aws_region}:${var.aws_account_id}:subgrp:${var.name_prefix}-db-subnets"
+
+  required_resource_tags = {
+    Owner       = "drghassen"
+    Project     = var.project_name
+    Environment = var.environment
+    ManagedBy   = "Terraform"
+  }
+  required_request_tags  = { for key, value in local.required_resource_tags : "aws:RequestTag/${key}" => value }
+  required_existing_tags = { for key, value in local.required_resource_tags : "aws:ResourceTag/${key}" => value }
 }
 
 resource "aws_iam_role" "this" {
@@ -564,4 +573,94 @@ resource "aws_iam_policy" "create_tags" {
 resource "aws_iam_role_policy_attachment" "create_tags" {
   role       = aws_iam_role.this.name
   policy_arn = aws_iam_policy.create_tags.arn
+}
+
+resource "aws_iam_policy" "test_resource_lifecycle" {
+  count = var.environment == "test" ? 1 : 0
+
+  name = "${local.role_name}-test-resource-lifecycle"
+  tags = var.common_tags
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "CreateRoutesInOwnedTestRouteTables"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateRoute"]
+        Resource = "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:route-table/*"
+        Condition = {
+          StringEquals = merge({ "aws:RequestedRegion" = var.aws_region }, local.required_existing_tags)
+        }
+      },
+      {
+        Sid      = "TagOnlyTheTestStorageBucket"
+        Effect   = "Allow"
+        Action   = ["s3:PutBucketTagging"]
+        Resource = local.storage_bucket_arn
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "s3:ResourceAccount"  = var.aws_account_id
+          }
+        }
+      },
+      {
+        Sid      = "CreateOnlyTheTestInstanceRole"
+        Effect   = "Allow"
+        Action   = ["iam:CreateRole", "iam:TagRole"]
+        Resource = local.instance_role_arn
+        Condition = {
+          StringEquals = merge({
+            "aws:RequestTag/Name" = "${var.name_prefix}-web-instance-role"
+          }, local.required_request_tags)
+          "ForAllValues:StringEquals" = {
+            "aws:TagKeys" = ["Environment", "ManagedBy", "Name", "Owner", "Project"]
+          }
+        }
+      },
+      {
+        Sid      = "ManageOwnedTestInstanceRole"
+        Effect   = "Allow"
+        Action   = ["iam:DeleteRole"]
+        Resource = local.instance_role_arn
+        Condition = {
+          StringEquals = local.required_existing_tags
+        }
+      },
+      {
+        Sid      = "CreateOnlyTheTestInstanceProfile"
+        Effect   = "Allow"
+        Action   = ["iam:CreateInstanceProfile", "iam:TagInstanceProfile"]
+        Resource = local.instance_profile_arn
+        Condition = {
+          StringEquals = merge({
+            "aws:RequestTag/Name" = "${var.name_prefix}-web-instance-profile"
+          }, local.required_request_tags)
+          "ForAllValues:StringEquals" = {
+            "aws:TagKeys" = ["Environment", "ManagedBy", "Name", "Owner", "Project"]
+          }
+        }
+      },
+      {
+        Sid    = "ManageOwnedTestInstanceProfile"
+        Effect = "Allow"
+        Action = [
+          "iam:AddRoleToInstanceProfile",
+          "iam:DeleteInstanceProfile",
+          "iam:RemoveRoleFromInstanceProfile"
+        ]
+        Resource = local.instance_profile_arn
+        Condition = {
+          StringEquals = local.required_existing_tags
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "test_resource_lifecycle" {
+  count = var.environment == "test" ? 1 : 0
+
+  role       = aws_iam_role.this.name
+  policy_arn = aws_iam_policy.test_resource_lifecycle[0].arn
 }
