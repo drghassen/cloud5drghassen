@@ -277,7 +277,7 @@ def verify_greenfield_network(plan, resource, environment, required):
     root = Path(__file__).resolve().parents[2]
     hashes = {
         "modules/network/main.tf": "14a80fff87dd4437d2929db210b269d057baf74deb19512d9b5a4ed1e8d28a04",
-        f"environments/{environment}/main.tf": "43ec68ae0f1afdf98be22a33e58df562ff4cca25d7dd8dd03d06de1b1ccfea38" if environment == "test" else "13d96c3030f6079cc0d61ef719028ab69be5470c14ffd84cee5df49f3bf28af6",
+        f"environments/{environment}/main.tf": "43ec68ae0f1afdf98be22a33e58df562ff4cca25d7dd8dd03d06de1b1ccfea38" if environment == "test" else "ca7b48a0bc9b9546339893252fa6186990b68a3a273d200dc916e8013c689ff7",
     }
     for path, expected in hashes.items():
         if hashlib.sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest() != expected:

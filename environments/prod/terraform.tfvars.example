@@ -8,3 +8,7 @@ vpc_cidr     = "10.20.0.0/16"
 # HTTP uses the ALB's AWS DNS name and needs no custom domain or certificate.
 enable_https = false
 # acm_certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/..."
+
+# AWS Free Tier demonstration configuration.
+db_backup_retention_period = 1
+db_multi_az = false

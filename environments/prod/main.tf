@@ -83,8 +83,8 @@ module "database" {
   db_instance_class       = var.db_instance_class
   db_name                 = "cloud5db"
   db_username             = "cloud5admin"
-  allocated_storage       = 50
-  max_allocated_storage   = 200
+  allocated_storage       = 20
+  max_allocated_storage   = 100
   backup_retention_period = var.db_backup_retention_period
   multi_az                = var.db_multi_az
   deletion_protection     = var.db_deletion_protection
