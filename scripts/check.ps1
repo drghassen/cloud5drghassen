@@ -18,6 +18,7 @@ $rootDirs = @(
     "bootstrap\github-terraform-dev-apply",
     "bootstrap\github-terraform-test-prod-plan",
     "bootstrap\github-terraform-test-prod-apply",
+    "bootstrap\github-terraform-test-validation",
     "environments\dev",
     "environments\test",
     "environments\prod"
@@ -36,6 +37,8 @@ Write-Host "=== Terraform module tests ===" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "bootstrap tests failed" }
 & terraform -chdir=bootstrap/kms-test-alerts test
 if ($LASTEXITCODE -ne 0) { throw "TEST alerts KMS bootstrap tests failed" }
+& terraform -chdir=bootstrap/github-terraform-test-validation test
+if ($LASTEXITCODE -ne 0) { throw "TEST validation role tests failed" }
 & terraform -chdir=environments/test test '-filter=observability.tftest.hcl'
 if ($LASTEXITCODE -ne 0) { throw "TEST observability tests failed" }
 $moduleDirs = @(

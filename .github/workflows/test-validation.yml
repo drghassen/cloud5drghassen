@@ -1,0 +1,75 @@
+name: TEST runtime validation
+
+"on":
+  workflow_call:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate-test:
+    name: Validate TEST runtime
+    if: github.ref == 'refs/heads/main' && github.repository == 'drghassen/cloud5drghassen' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: test-validation
+    concurrency:
+      group: terraform-state-test-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify validation role and require a fresh dispatch
+        env:
+          ROLE_ARN: ${{ vars.AWS_TERRAFORM_TEST_VALIDATION_ROLE_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ROLE_ARN" = 'arn:aws:iam::326553917564:role/cloud5-infra-test-github-terraform-validation'
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo 'Dispatch a fresh validation run.' >&2; exit 1; }
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Configure AWS credentials (validation OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_TEST_VALIDATION_ROLE_ARN }}
+          role-session-name: terraform-test-validation
+          aws-region: eu-west-1
+          allowed-account-ids: '326553917564'
+          role-duration-seconds: 1800
+
+      - name: Run TEST validation
+        id: runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/gha/validate_test_deployment.py --backup-days 1 --wait-seconds 600 \
+            --report "$RUNNER_TEMP/test-validation-raw.json" > "$RUNNER_TEMP/test-validation.log" 2>&1
+
+      - name: Produce public-safe evidence
+        id: evidence
+        if: ${{ !cancelled() && (steps.runtime.outcome == 'success' || steps.runtime.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/gha/export_validation_evidence.py \
+            "$RUNNER_TEMP/test-validation-raw.json" "$RUNNER_TEMP/test-validation-evidence.json"
+
+      - name: Upload sanitized validation evidence
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-validation-evidence.json
+          if-no-files-found: error
+          retention-days: 7

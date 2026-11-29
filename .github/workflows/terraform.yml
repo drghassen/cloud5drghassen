@@ -155,7 +155,8 @@ jobs:
             bootstrap/github-terraform-dev-plan \
             bootstrap/github-terraform-dev-apply \
             bootstrap/github-terraform-test-prod-plan \
-            bootstrap/github-terraform-test-prod-apply; do
+            bootstrap/github-terraform-test-prod-apply \
+            bootstrap/github-terraform-test-validation; do
             terraform -chdir="$root" init -backend=false -input=false
             terraform -chdir="$root" validate
           done
@@ -174,6 +175,9 @@ jobs:
 
       - name: Test TEST alerts KMS bootstrap with mocks
         run: terraform -chdir=bootstrap/kms-test-alerts test
+
+      - name: Test TEST validation role with mocks
+        run: terraform -chdir=bootstrap/github-terraform-test-validation test
 
       - name: Test TEST observability with mocks
         shell: bash
@@ -634,6 +638,15 @@ jobs:
         shell: bash
         run: |
           bash scripts/gha/test_diagnostics.sh apply terraform -chdir=environments/test apply -input=false tfplan
+
+  validate-test:
+    name: Post-deployment TEST validation
+    needs: apply-test
+    if: needs.apply-test.result == 'success'
+    permissions:
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/test-validation.yml
 
   plan-prod:
     name: Plan PROD
