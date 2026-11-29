@@ -9,6 +9,11 @@ test "$STATE_BUCKET" = 'cloud5-terraform-drghassen-state-326553917564'
 test "$GITHUB_RUN_ATTEMPT" = '1'
 private_dir="$RUNNER_TEMP/cloud5-test-diagnostics-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 prefix="cloud5/ci-diagnostics/v1/test/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+case "${TEST_DIAGNOSTIC_PHASE:-deploy}" in
+  deploy) ;;
+  cleanup) prefix="$prefix/cleanup"; private_dir="$private_dir-cleanup" ;;
+  *) exit 1 ;;
+esac
 operation="${1:?operation required}"
 shift
 

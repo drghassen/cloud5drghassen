@@ -16,7 +16,12 @@ test "$STATE_BUCKET" = "cloud5-terraform-drghassen-state-326553917564"
 test "$PLAN_BUCKET" = "$STATE_BUCKET"
 [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
 [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
-test "$PLAN_KEY" = "cloud5/ci-plans/v1/$TARGET_ENV/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/tfplan"
+case "${PLAN_PURPOSE:-deploy}" in
+  deploy) plan_suffix=tfplan ;;
+  cleanup) test "$TARGET_ENV" = test; plan_suffix=cleanup/tfplan ;;
+  *) exit 1 ;;
+esac
+test "$PLAN_KEY" = "cloud5/ci-plans/v1/$TARGET_ENV/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$plan_suffix"
 [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ ]]
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 if [[ "$TARGET_ENV" == dev || "$TARGET_ENV" == test ]]; then
