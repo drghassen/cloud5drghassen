@@ -30,7 +30,7 @@ class WorkflowContractTest(unittest.TestCase):
         for path in self.workflows.glob("*.yml"):
             text = path.read_text(encoding="utf-8")
             for reference in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)", text):
-                if path == self.terraform_yml and reference == "./.github/workflows/test-validation.yml":
+                if path == self.terraform_yml and reference == "$/.github/workflows/test-validation.yml":
                     continue  # Same-commit local reusable workflow; external actions remain pinned.
                 self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$", f"{path}: {reference}")
             blocks = re.findall(r"uses: aws-actions/configure-aws-credentials@[^\n]+\n\s+with:\n((?:[ \t]+[^\n]+\n)+)", text)

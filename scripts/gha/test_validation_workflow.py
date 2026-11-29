@@ -14,7 +14,7 @@ class ValidationWorkflowTest(unittest.TestCase):
         job = parent.split('  validate-test:\n', 1)[1].split('\n  plan-prod:', 1)[0]
         self.assertIn('needs: apply-test', job)
         self.assertIn("if: needs.apply-test.result == 'success'", job)
-        self.assertIn('uses: ./.github/workflows/test-validation.yml', job)
+        self.assertIn('uses: $/.github/workflows/test-validation.yml', job)
         workflow = (ROOT / '.github/workflows/test-validation.yml').read_text(encoding='utf-8')
         for token in ['workflow_call:', 'workflow_dispatch:', "github.ref == 'refs/heads/main'", 'environment: test-validation', 'role-session-name: terraform-test-validation', 'AWS_TERRAFORM_TEST_VALIDATION_ROLE_ARN', '--backup-days 1', 'terraform-state-test-${{ github.repository }}', 'path: ${{ runner.temp }}/test-validation-evidence.json']:
             self.assertIn(token, workflow)

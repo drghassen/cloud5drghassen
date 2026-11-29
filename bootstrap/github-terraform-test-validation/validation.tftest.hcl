@@ -4,6 +4,31 @@ run "validation_role_is_read_only" {
   command = plan
 
   assert {
+    condition = jsonencode(jsondecode(
+      aws_iam_role.validation.assume_role_policy
+      )) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect = "Allow"
+        Principal = {
+          Federated = "arn:aws:iam::326553917564:oidc-provider/token.actions.githubusercontent.com"
+        }
+        Action = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud"                 = "sts.amazonaws.com"
+            "token.actions.githubusercontent.com:sub"                 = "repo:drghassen@128297499/cloud5drghassen@1473229803:environment:test-validation"
+            "token.actions.githubusercontent.com:ref"                 = "refs/heads/main"
+            "token.actions.githubusercontent.com:repository_id"       = "1473229803"
+            "token.actions.githubusercontent.com:repository_owner_id" = "128297499"
+          }
+        }
+      }]
+    })
+    error_message = "Validation OIDC trust policy must match the exact approved policy."
+  }
+
+  assert {
     condition     = aws_iam_role.validation.name == "cloud5-infra-test-github-terraform-validation"
     error_message = "Wrong validation role name."
   }

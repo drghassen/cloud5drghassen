@@ -15,6 +15,7 @@ locals {
 }
 
 resource "aws_iam_role" "validation" {
+  #checkov:skip=CKV_AWS_393:Checkov 3.4.11 rejects immutable GitHub OIDC owner IDs; exact subject and claims are verified by Terraform tests.
   name                 = local.role_name
   max_session_duration = 3600
   assume_role_policy = jsonencode({

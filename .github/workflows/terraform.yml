@@ -646,7 +646,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/test-validation.yml
+    uses: $/.github/workflows/test-validation.yml
 
   plan-prod:
     name: Plan PROD
