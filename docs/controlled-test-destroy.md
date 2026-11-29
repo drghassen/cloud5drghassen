@@ -30,13 +30,18 @@ be enabled. Defaults do not destroy. Validation failure or cancellation
 prevents cleanup. The cleanup plan and diagnostics use a separate `/cleanup/`
 namespace in the same run; deployment evidence is not overwritten.
 
-The TEST environment reviewer must approve the cleanup job separately, after
-reviewing that run's exact version and digest and setting the exact
-`TERRAFORM_DESTRUCTION_APPROVAL` in the `test` environment. The approval for
-the initial deployment is not an approval of the future destruction. This
-is automated orchestration, not unattended deletion. No approval is generated
-by the pipeline. Remove the one-time approval and turn off the destroy flag
-when finished. Use the existing plan-only manual mode for rehearsal.
+The TEST environment reviewer approves the cleanup job separately in GitHub
+Actions (Review deployments, test, Approve and deploy). Review that run's
+cleanup summary and privately inspect the versioned plan if needed. No manual
+JSON variable is required for this lifecycle mode. The protected `test`
+environment with required reviewers and a main-only branch policy is a mandatory
+external prerequisite; the Python helper does not independently attest a review.
+The workflow verifies the same-run versioned plan and digest, exact reviewed
+57-address TEST topology, and existing ownership rules. A changed topology
+requires a policy review. The first deployment approval is not a cleanup
+approval. The internal policy envelope is not an independent human approval.
+The standalone `test-destroy` mode retains its original exact manual JSON
+approval requirement. Turn off the destroy flag when finished.
 
 The TEST workflow-level lifecycle lock serializes TEST dispatches using this
 workflow; direct operator mutations outside GitHub must also be prohibited

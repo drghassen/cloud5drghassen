@@ -25,7 +25,7 @@ name: terraform-infrastructure
         required: true
         default: false
       auto_destroy:
-        description: After successful TEST runtime validation, plan cleanup and require exact approval
+        description: After successful TEST runtime validation, plan cleanup and require GitHub environment approval
         type: boolean
         required: false
         default: false
@@ -801,7 +801,7 @@ jobs:
 
       - name: Verify TEST destroy-only plan scope
         shell: bash
-        run: python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan
+        run: python3 scripts/gha/authorize_test_cleanup.py --plan environments/test/tfplan --scope-only
 
       - name: Report Terraform plan actions (test)
         shell: bash
@@ -847,9 +847,10 @@ jobs:
 
   apply-test-cleanup:
     name: Controlled Destroy TEST (approved plan)
-    needs: plan-test-cleanup
+    needs: [plan-test-cleanup, validate-test]
     if: >-
       needs.plan-test-cleanup.result == 'success' &&
+      needs.validate-test.result == 'success' &&
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       inputs.environment == 'test' && inputs.apply && inputs.auto_destroy &&
       vars.TERRAFORM_TEST_DESTROY_ENABLED == 'true' &&
@@ -933,23 +934,21 @@ jobs:
             -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="region=eu-west-1"
 
-      - name: Verify exact TEST destruction approval
+      - name: Enforce GitHub-reviewed TEST cleanup policy and ownership
         env:
-          TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
-          DESTROY_ENABLED: ${{ vars.TERRAFORM_TEST_DESTROY_ENABLED }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$DESTROY_ENABLED" = 'true'
-          python3 scripts/gha/check_test_destroy.py --plan environments/test/tfplan --require-approval
-
-      - name: Enforce ownership on saved plan (test)
-        env:
-          TERRAFORM_DESTRUCTION_APPROVAL: ${{ vars.TERRAFORM_DESTRUCTION_APPROVAL }}
           STATE_BUCKET: ${{ vars.TERRAFORM_STATE_BUCKET }}
+          DESTROY_ENABLED: ${{ vars.TERRAFORM_TEST_DESTROY_ENABLED }}
+          CLEANUP_ENVIRONMENT: ${{ inputs.environment }}
+          CLEANUP_APPLY: ${{ inputs.apply }}
+          CLEANUP_REQUESTED: ${{ inputs.auto_destroy }}
+          CLEANUP_VALIDATION_RESULT: ${{ needs.validate-test.result }}
+          CLEANUP_PLAN_RESULT: ${{ needs.plan-test-cleanup.result }}
+          PLAN_SHA: ${{ needs.plan-test-cleanup.outputs.plan_sha }}
+          PLAN_COMMIT: ${{ needs.plan-test-cleanup.outputs.commit_sha }}
+          PLAN_RUN_ID: ${{ needs.plan-test-cleanup.outputs.run_id }}
         shell: bash
         run: |
-          bash scripts/gha/test_diagnostics.sh gate python3 scripts/gha/check_plan_ownership.py --environment test --plan environments/test/tfplan
+          bash scripts/gha/test_diagnostics.sh gate python3 scripts/gha/authorize_test_cleanup.py --plan environments/test/tfplan
 
       - name: Verify final saved plan hash (test)
         env:
