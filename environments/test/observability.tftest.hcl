@@ -1,5 +1,8 @@
 mock_provider "aws" {
   override_during = plan
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "326553917564" }
+  }
   mock_resource "aws_lb" {
     defaults = { arn = "arn:aws:elasticloadbalancing:eu-west-1:326553917564:loadbalancer/app/cloud5-infra-test-alb/1234567890123456" }
   }
