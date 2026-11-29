@@ -466,10 +466,20 @@ def verify_storage_child(plan, resource, environment, required, approval, commit
             valid = len(rules) == 1 and len(rules[0].get("apply_server_side_encryption_by_default") or []) == 1 and rules[0]["apply_server_side_encryption_by_default"][0].get("sse_algorithm") == "AES256" and not rules[0]["apply_server_side_encryption_by_default"][0].get("kms_master_key_id")
         elif kind == "aws_s3_bucket_lifecycle_configuration":
             rules = child.get("rule") or []
+            lifecycle_filter = rules[0].get("filter") if len(rules) == 1 else None
+            unfiltered = (lifecycle_filter is None or lifecycle_filter == [] or
+                          (isinstance(lifecycle_filter, list) and len(lifecycle_filter) == 1
+                           and isinstance(lifecycle_filter[0], dict)
+                           and set(lifecycle_filter[0]) <= {"prefix", "and", "tag", "object_size_greater_than", "object_size_less_than"}
+                           and lifecycle_filter[0].get("prefix") == ""
+                           and lifecycle_filter[0].get("and") in (None, [])
+                           and lifecycle_filter[0].get("tag") in (None, [])
+                           and lifecycle_filter[0].get("object_size_greater_than") is None
+                           and lifecycle_filter[0].get("object_size_less_than") is None))
             valid = (len(rules) == 1 and rules[0].get("id") == "expire-old-versions-and-incomplete-uploads"
                      and rules[0].get("status") == "Enabled"
                      and not rules[0].get("expiration") and not rules[0].get("transition") and not rules[0].get("noncurrent_version_transition")
-                     and (not rules[0].get("filter") or rules[0]["filter"] == [{"prefix": ""}])
+                     and unfiltered
                      and len(rules[0].get("noncurrent_version_expiration") or []) == 1
                      and rules[0]["noncurrent_version_expiration"][0].get("noncurrent_days") == 90
                      and len(rules[0].get("abort_incomplete_multipart_upload") or []) == 1

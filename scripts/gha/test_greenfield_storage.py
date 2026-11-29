@@ -36,6 +36,42 @@ class StorageOwnershipTest(unittest.TestCase):
         for kind, values in configs.items():
             with self.subTest(kind=kind): self.check(fixture(kind, values))
 
+    def test_lifecycle_accepts_provider_empty_filter_shape(self):
+        plan = fixture("aws_s3_bucket_lifecycle_configuration", {"rule": [{
+            "id": "expire-old-versions-and-incomplete-uploads",
+            "status": "Enabled",
+            "filter": [{
+                "and": [],
+                "object_size_greater_than": None,
+                "object_size_less_than": None,
+                "prefix": "",
+                "tag": [],
+            }],
+            "expiration": [],
+            "noncurrent_version_expiration": [{"newer_noncurrent_versions": None, "noncurrent_days": 90}],
+            "noncurrent_version_transition": [],
+            "prefix": "",
+            "transition": [],
+            "abort_incomplete_multipart_upload": [{"days_after_initiation": 7}],
+        }], "timeouts": None, "transition_default_minimum_object_size": "all_storage_classes_128K"})
+        plan["resource_changes"][1]["change"]["after_unknown"] = {
+            "expected_bucket_owner": True,
+            "id": True,
+            "rule": [{
+                "abort_incomplete_multipart_upload": [{}],
+                "expiration": [],
+                "filter": [{"and": [], "tag": []}],
+                "noncurrent_version_expiration": [{}],
+                "noncurrent_version_transition": [],
+                "transition": [],
+            }],
+        }
+        self.check(plan)
+
+        restrictive = copy.deepcopy(plan)
+        restrictive["resource_changes"][1]["change"]["after"]["rule"][0]["filter"][0]["prefix"] = "archive/"
+        with self.assertRaises(ValueError): self.check(restrictive)
+
     def test_reject_unsafe_or_unproven_policy_and_parent(self):
         for case in ("missing", "foreign", "foreign-owner", "force-destroy", "unknown-bucket", "unknown-policy", "permissive", "wrong-bucket"):
             plan = fixture("aws_s3_bucket_policy", {"policy": json.dumps(POLICY)})
