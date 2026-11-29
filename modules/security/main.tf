@@ -3,7 +3,6 @@ resource "aws_security_group" "alb" {
   name        = "${var.name_prefix}-alb-sg"
   description = "Public HTTP and HTTPS entry point."
   vpc_id      = var.vpc_id
-  egress      = []
 
   tags = merge(var.common_tags, {
     Name = "${var.name_prefix}-alb-sg"
@@ -36,7 +35,6 @@ resource "aws_security_group" "web" {
   name        = "${var.name_prefix}-web-sg"
   description = "Web traffic only from the Application Load Balancer."
   vpc_id      = var.vpc_id
-  egress      = []
 
   tags = merge(var.common_tags, {
     Name = "${var.name_prefix}-web-sg"
